@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arphoto.capture.arcore.ARCoreManager
@@ -13,6 +14,10 @@ import com.arphoto.capture.data.AssetCategory
 import com.arphoto.capture.data.CaptureMetadata
 import com.arphoto.capture.data.FrameMetadata
 import com.arphoto.capture.data.MeasurementResult
+import com.arphoto.capture.data.PreviewFrame
+import com.arphoto.capture.data.TapPoint
+import com.arphoto.capture.measurement.TapProjection
+import com.google.ar.core.Frame
 import com.google.gson.GsonBuilder
 import com.arphoto.capture.network.UploadManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,8 +48,17 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     private val _uploadState = MutableStateFlow<UploadState>(UploadState.Idle)
     val uploadState: StateFlow<UploadState> = _uploadState
-    private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
-    val previewBitmap: StateFlow<Bitmap?> = _previewBitmap
+
+    private val _previewFrame = MutableStateFlow<PreviewFrame?>(null)
+    val previewFrame: StateFlow<PreviewFrame?> = _previewFrame
+
+    // Taps live outside clearCaptureData(): starting a new capture must not drop
+    // the points the operator already placed (docs/tap-measurement-plan.md 5.1).
+    private val _taps = MutableStateFlow<List<TapPoint>>(emptyList())
+    val taps: StateFlow<List<TapPoint>> = _taps
+
+    private val _tapMessage = MutableStateFlow("")
+    val tapMessage: StateFlow<String> = _tapMessage
 
     private val capturedMetadata = mutableListOf<FrameMetadata>()
     private val rgbFiles = mutableListOf<File>()
@@ -106,8 +120,20 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             val preview = withContext(Dispatchers.Default) {
                 frameExporter.previewBitmapFromImage(previewImage)
             }
+            val imageWidth = previewImage.width
+            val imageHeight = previewImage.height
             previewImage.close()
-            _previewBitmap.value = normalizePreviewOrientation(preview)
+            val bitmap = normalizePreviewOrientation(preview)
+            if (bitmap != null) {
+                _previewFrame.value = PreviewFrame(
+                    bitmap = bitmap,
+                    pose = cameraPose(frame),
+                    intrinsics = imageIntrinsics(frame),
+                    imageWidth = imageWidth,
+                    imageHeight = imageHeight,
+                    timestamp = frame.timestamp
+                )
+            }
             return
         }
 
@@ -119,7 +145,17 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         val rgbFile = withContext(Dispatchers.IO) {
             frameExporter.saveRgbImage(capturedFrame.rgbImage, frameNum)
         }
-        _previewBitmap.value = normalizePreviewOrientation(decodePreviewBitmap(rgbFile))
+        val capturedBitmap = normalizePreviewOrientation(decodePreviewBitmap(rgbFile))
+        if (capturedBitmap != null) {
+            _previewFrame.value = PreviewFrame(
+                bitmap = capturedBitmap,
+                pose = capturedFrame.metadata.pose,
+                intrinsics = capturedFrame.metadata.intrinsics,
+                imageWidth = rgbWidth,
+                imageHeight = rgbHeight,
+                timestamp = capturedFrame.metadata.timestamp
+            )
+        }
 
         val depthFile = if (capturedFrame.depthImage != null) {
             val maskedDepth = DepthProcessor.applyConfidenceMask(
@@ -154,6 +190,69 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         capturedFrame.rgbImage.close()
         capturedFrame.depthImage?.close()
         _frameCount.value = frameNum + 1
+    }
+
+    /**
+     * Place a tap at a screen position inside the preview box.
+     *
+     * The tap is mapped back to the camera image of the frame that is currently
+     * displayed, hit-tested there, and rejected when there is no usable surface
+     * or it is too close to the previous point.
+     */
+    fun addTap(screenX: Float, screenY: Float, viewWidth: Int, viewHeight: Int) {
+        val frame = _previewFrame.value
+        if (frame == null || viewWidth <= 0 || viewHeight <= 0) {
+            _tapMessage.value = "No camera frame yet - aim at the asset"
+            return
+        }
+        if (arCoreManager.trackingState.value != "TRACKING") {
+            _tapMessage.value = "Hold still until tracking recovers"
+            return
+        }
+
+        val norm = TapProjection.displayToImageNorm(
+            screenX = screenX,
+            screenY = screenY,
+            viewWidth = viewWidth.toFloat(),
+            viewHeight = viewHeight.toFloat(),
+            bitmapWidth = frame.bitmap.width.toFloat(),
+            bitmapHeight = frame.bitmap.height.toFloat(),
+            rotationDegrees = TapProjection.PREVIEW_ROTATION_DEGREES
+        )
+
+        val hit = arCoreManager.hitTest(
+            imageX = norm[0] * frame.imageWidth,
+            imageY = norm[1] * frame.imageHeight
+        )
+        if (hit == null) {
+            _tapMessage.value = "No depth here - aim at the surface, not the edge silhouette"
+            return
+        }
+
+        val point = TapPoint(_taps.value.size, hit.x, hit.y, hit.z, hit.type)
+        val previous = _taps.value.lastOrNull()
+        if (previous != null && previous.distanceTo(point) < MIN_TAP_SEPARATION_M) {
+            _tapMessage.value = "That is the same point - move to the next end"
+            return
+        }
+
+        _taps.value = _taps.value + point
+        _tapMessage.value = ""
+        Log.d(
+            TAG,
+            "tap ${point.label} world=(${point.x}, ${point.y}, ${point.z}) " +
+                "type=${point.hitType} screen=($screenX, $screenY)"
+        )
+    }
+
+    fun undoLastTap() {
+        _taps.value = _taps.value.dropLast(1)
+        _tapMessage.value = ""
+    }
+
+    fun clearTaps() {
+        _taps.value = emptyList()
+        _tapMessage.value = ""
     }
 
     fun getCaptureData(): Triple<List<File>, List<File>, CaptureMetadata> {
@@ -241,13 +340,27 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uploadState.value = UploadState.Idle
     }
 
+    private fun cameraPose(frame: Frame): FloatArray =
+        FloatArray(16).also { frame.camera.pose.toMatrix(it, 0) }
+
+    private fun imageIntrinsics(frame: Frame): FloatArray {
+        val intrinsics = frame.camera.imageIntrinsics
+        return floatArrayOf(
+            intrinsics.focalLength[0],
+            intrinsics.focalLength[1],
+            intrinsics.principalPoint[0],
+            intrinsics.principalPoint[1]
+        )
+    }
+
     private fun clearCaptureData() {
         capturedMetadata.clear()
         rgbFiles.clear()
         depthFiles.clear()
-        _previewBitmap.value = null
+        _previewFrame.value = null
         _frameCount.value = 0
         frameExporter.clearCache()
+        // Taps are deliberately kept: the operator may tap, capture, and tap again.
     }
 
     private fun decodePreviewBitmap(file: File): Bitmap? {
@@ -282,6 +395,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         arCoreManager.destroy()
+    }
+
+    companion object {
+        private const val TAG = "TapMeasure"
+        private const val MIN_TAP_SEPARATION_M = 0.05f
     }
 }
 

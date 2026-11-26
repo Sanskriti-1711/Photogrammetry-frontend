@@ -2,13 +2,15 @@ package com.arphoto.capture.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,7 +32,9 @@ fun CaptureScreen(
     val isCapturing by viewModel.isCapturing.collectAsState()
     val trackingState by viewModel.trackingState.collectAsState()
     val uploadState by viewModel.uploadState.collectAsState()
-    val previewBitmap by viewModel.previewBitmap.collectAsState()
+    val previewFrame by viewModel.previewFrame.collectAsState()
+    val taps by viewModel.taps.collectAsState()
+    val tapMessage by viewModel.tapMessage.collectAsState()
     val arCoreError by viewModel.arCoreError.collectAsState()
     val arCoreAvailable by viewModel.arCoreAvailable.collectAsState()
 
@@ -65,17 +69,55 @@ fun CaptureScreen(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-        } else if (previewBitmap != null) {
-            Image(
-                bitmap = previewBitmap!!.asImageBitmap(),
-                contentDescription = "AR Camera Preview",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
+        } else if (previewFrame != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            viewModel.addTap(offset.x, offset.y, size.width, size.height)
+                        }
+                    }
+            ) {
+                Image(
+                    bitmap = previewFrame!!.bitmap.asImageBitmap(),
+                    contentDescription = "AR Camera Preview",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+
+                TapMeasureOverlay(
+                    previewFrame = previewFrame,
+                    taps = taps,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (taps.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.undoLastTap() },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Text("Undo")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.clearTaps() },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                }
+            }
         } else {
             Box(
                 modifier = Modifier.fillMaxSize(),
-                contentAlignment = androidx.compose.ui.Alignment.Center
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Start Capture to show camera preview",
@@ -133,6 +175,14 @@ fun CaptureScreen(
                 modifier = Modifier.padding(16.dp)
             ) {
                 Text((uploadState as UploadState.Error).message)
+            }
+        }
+
+        if (tapMessage.isNotBlank()) {
+            Snackbar(
+                modifier = Modifier.padding(16.dp)
+            ) {
+                Text(tapMessage)
             }
         }
 

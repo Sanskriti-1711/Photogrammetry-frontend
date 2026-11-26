@@ -11,6 +11,7 @@ import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
 import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.arphoto.capture.data.FrameMetadata
+import com.arphoto.capture.data.TapHit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -18,6 +19,14 @@ class ARCoreManager(private val context: Context) {
 
     private var session: Session? = null
     private var depthSupported: Boolean = false
+
+    /**
+     * The last frame returned by Session.update(). An ARCore Frame is only valid
+     * until the next update, so this is also the frame whose preview bitmap is on
+     * screen: taps resolve against it rather than against a newer one.
+     */
+    private var lastFrame: Frame? = null
+
     private val _trackingState = MutableStateFlow("NOT_TRACKING")
     val trackingState: StateFlow<String> = _trackingState
     private val _errorMessage = MutableStateFlow("")
@@ -81,7 +90,7 @@ class ARCoreManager(private val context: Context) {
         val session = session ?: return null
 
         return try {
-            session.update()
+            session.update().also { lastFrame = it }
         } catch (e: Exception) {
             val detail = when (e) {
                 is TextureNotSetException -> {
@@ -95,6 +104,43 @@ class ARCoreManager(private val context: Context) {
             _errorMessage.value = "ARCore update failed (${e::class.java.simpleName}): $detail"
             null
         }
+    }
+
+    /**
+     * Hit-test a pixel of the camera image currently on screen.
+     * Returns null when there is no frame, tracking has dropped, or nothing was hit.
+     */
+    fun hitTest(imageX: Float, imageY: Float): TapHit? {
+        val frame = lastFrame ?: return null
+        if (frame.camera.trackingState != TrackingState.TRACKING) return null
+
+        val hits = try {
+            frame.hitTest(imageX, imageY)
+        } catch (e: Exception) {
+            _errorMessage.value = "Hit test failed: ${e.message ?: "Unknown error"}"
+            return null
+        }
+
+        // Prefer a depth sample: that is the surface being aimed at, and a plane
+        // can sit well behind it. Fall back to the nearest tracked hit.
+        val tracked = hits.filter { it.trackable?.trackingState == TrackingState.TRACKING }
+        val hit = tracked.firstOrNull { it.trackable is DepthPoint }
+            ?: tracked.minByOrNull { it.distance }
+            ?: return null
+
+        val translation = hit.hitPose.translation
+        return TapHit(
+            x = translation[0],
+            y = translation[1],
+            z = translation[2],
+            type = when (hit.trackable) {
+                is DepthPoint -> "DEPTH_POINT"
+                is Plane -> "PLANE"
+                is Point -> "POINT"
+                else -> "UNKNOWN"
+            },
+            distance = hit.distance
+        )
     }
 
     fun captureFrame(frame: Frame): CapturedFrame? {
@@ -196,6 +242,7 @@ class ARCoreManager(private val context: Context) {
     }
 
     fun destroy() {
+        lastFrame = null
         session?.close()
         session = null
     }
