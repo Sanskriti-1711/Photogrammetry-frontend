@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 class ARCoreManager(private val context: Context) {
 
     private var session: Session? = null
+    private var depthSupported: Boolean = false
     private val _trackingState = MutableStateFlow("NOT_TRACKING")
     val trackingState: StateFlow<String> = _trackingState
     private val _errorMessage = MutableStateFlow("")
@@ -26,7 +27,7 @@ class ARCoreManager(private val context: Context) {
 
     data class CapturedFrame(
         val rgbImage: Image,
-        val depthImage: Image,
+        val depthImage: Image?,
         val metadata: FrameMetadata
     )
 
@@ -35,7 +36,8 @@ class ARCoreManager(private val context: Context) {
         try {
             session = Session(context).apply {
                 val config = Config(this).apply {
-                    depthMode = if (isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                    depthSupported = isDepthModeSupported(Config.DepthMode.AUTOMATIC)
+                    depthMode = if (depthSupported) {
                         Config.DepthMode.AUTOMATIC
                     } else {
                         Config.DepthMode.DISABLED
@@ -48,6 +50,10 @@ class ARCoreManager(private val context: Context) {
             }
             _isArCoreAvailable.value = true
             _errorMessage.value = ""
+            if (!depthSupported) {
+                _trackingState.value = "TRACKING_NO_DEPTH"
+                _errorMessage.value = "Depth API not supported. RGB-only classification can still be tested."
+            }
         } catch (e: UnavailableDeviceNotCompatibleException) {
             _isArCoreAvailable.value = false
             _trackingState.value = "ARCORE_UNAVAILABLE"
@@ -114,13 +120,16 @@ class ARCoreManager(private val context: Context) {
             return null
         }
 
-        // Get depth image (16-bit)
-        val depthImage = try {
-            frame.acquireDepthImage16Bits()
-        } catch (e: Exception) {
-            rgbImage.close()
-            _errorMessage.value = "Depth frame unavailable: ${e.message ?: "Unsupported on this device"}"
-            return null
+        // Depth image is optional for RGB-only classify workflows.
+        val depthImage = if (depthSupported) {
+            try {
+                frame.acquireDepthImage16Bits()
+            } catch (e: Exception) {
+                _errorMessage.value = "Depth frame unavailable for this frame. Continuing with RGB only."
+                null
+            }
+        } else {
+            null
         }
 
         // Get camera intrinsics

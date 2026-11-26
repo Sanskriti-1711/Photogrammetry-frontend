@@ -1,13 +1,20 @@
 package com.arphoto.capture.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.arphoto.capture.data.MeasurementResult
@@ -17,6 +24,10 @@ fun ResultsScreen(
     result: MeasurementResult,
     onBackClick: () -> Unit
 ) {
+    val previewBitmap = remember(result.detectionPreviewJpegBase64) {
+        decodePreviewBitmap(result.detectionPreviewJpegBase64)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -35,6 +46,57 @@ fun ResultsScreen(
             title = "Asset Category",
             value = result.category.uppercase()
         )
+
+        if (previewBitmap != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Detected Boundary Preview",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "Detected boundary preview",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val detected = result.detected
+        if (detected != null) {
+            ResultCard(
+                title = "Detection",
+                value = if (detected) "DETECTED" else "NOT DETECTED",
+                isHighlight = detected
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (!result.message.isNullOrBlank()) {
+            ResultCard(
+                title = "Status",
+                value = result.message
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (result.roiMatchScore != null) {
+            ResultCard(
+                title = "ROI Match Score",
+                value = "%.2f".format(result.roiMatchScore)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -123,6 +185,14 @@ fun ResultsScreen(
             )
         }
     }
+}
+
+private fun decodePreviewBitmap(b64: String?): Bitmap? {
+    if (b64.isNullOrBlank()) return null
+    return runCatching {
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
 }
 
 @Composable

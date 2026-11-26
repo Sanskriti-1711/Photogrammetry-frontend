@@ -3,6 +3,7 @@ package com.arphoto.capture.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arphoto.capture.arcore.ARCoreManager
@@ -106,7 +107,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 frameExporter.previewBitmapFromImage(previewImage)
             }
             previewImage.close()
-            _previewBitmap.value = preview
+            _previewBitmap.value = normalizePreviewOrientation(preview)
             return
         }
 
@@ -115,40 +116,43 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         val rgbWidth = capturedFrame.rgbImage.width
         val rgbHeight = capturedFrame.rgbImage.height
 
-        val maskedDepth = DepthProcessor.applyConfidenceMask(
-            capturedFrame.depthImage,
-            frame
-        )
-        val alignedDepth = withContext(Dispatchers.Default) {
-            DepthProcessor.resizeDepthNearest(
-                depthValues = maskedDepth,
-                srcWidth = capturedFrame.depthImage.width,
-                srcHeight = capturedFrame.depthImage.height,
-                dstWidth = rgbWidth,
-                dstHeight = rgbHeight
-            )
-        }
-
         val rgbFile = withContext(Dispatchers.IO) {
             frameExporter.saveRgbImage(capturedFrame.rgbImage, frameNum)
         }
-        _previewBitmap.value = decodePreviewBitmap(rgbFile)
+        _previewBitmap.value = normalizePreviewOrientation(decodePreviewBitmap(rgbFile))
 
-        val depthFile = withContext(Dispatchers.IO) {
-            frameExporter.saveDepthImage(
-                alignedDepth,
-                rgbWidth,
-                rgbHeight,
-                frameNum
+        val depthFile = if (capturedFrame.depthImage != null) {
+            val maskedDepth = DepthProcessor.applyConfidenceMask(
+                capturedFrame.depthImage,
+                frame
             )
+            val alignedDepth = withContext(Dispatchers.Default) {
+                DepthProcessor.resizeDepthNearest(
+                    depthValues = maskedDepth,
+                    srcWidth = capturedFrame.depthImage.width,
+                    srcHeight = capturedFrame.depthImage.height,
+                    dstWidth = rgbWidth,
+                    dstHeight = rgbHeight
+                )
+            }
+            withContext(Dispatchers.IO) {
+                frameExporter.saveDepthImage(
+                    alignedDepth,
+                    rgbWidth,
+                    rgbHeight,
+                    frameNum
+                )
+            }
+        } else {
+            null
         }
 
         capturedMetadata.add(capturedFrame.metadata)
         rgbFiles.add(rgbFile)
-        depthFiles.add(depthFile)
+        depthFile?.let { depthFiles.add(it) }
 
         capturedFrame.rgbImage.close()
-        capturedFrame.depthImage.close()
+        capturedFrame.depthImage?.close()
         _frameCount.value = frameNum + 1
     }
 
@@ -251,6 +255,16 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             inSampleSize = 2
         }
         return runCatching { BitmapFactory.decodeFile(file.absolutePath, options) }.getOrNull()
+    }
+
+    private fun normalizePreviewOrientation(bitmap: Bitmap?): Bitmap? {
+        if (bitmap == null) return null
+        if (bitmap.width <= bitmap.height) return bitmap
+
+        val matrix = Matrix().apply { postRotate(90f) }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrElse { bitmap }
     }
 
     fun onPause() {

@@ -31,5 +31,17 @@ data class MeasurementResult(
     val confidence: String,
 
     @SerializedName("point_count")
-    val pointCount: Int
+    val pointCount: Int,
+
+    @SerializedName("detected")
+    val detected: Boolean? = null,
+
+    @SerializedName("message")
+    val message: String? = null,
+
+    @SerializedName("roi_match_score")
+    val roiMatchScore: Double? = null,
+
+    @SerializedName("detection_preview_jpeg_base64")
+    val detectionPreviewJpegBase64: String? = null
 )

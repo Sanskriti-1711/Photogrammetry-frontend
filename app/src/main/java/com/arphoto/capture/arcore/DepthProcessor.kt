@@ -6,7 +6,9 @@ import java.nio.ByteOrder
 
 object DepthProcessor {
 
-    private const val CONFIDENCE_THRESHOLD = 128 // [0..255]
+    private const val CONFIDENCE_THRESHOLD = 80 // [0..255]
+    private const val MIN_VALID_PIXELS_FOR_MASK_CHECK = 500
+    private const val MIN_RETAINED_VALID_RATIO = 0.15f
 
     /**
      * Apply confidence masking to depth image.
@@ -17,6 +19,7 @@ object DepthProcessor {
         frame: Frame
     ): ShortArray {
         val depthArray = extractDepthArray(depthImage)
+        val originalDepth = depthArray.copyOf()
 
         // Get confidence image
         val confidenceImage = try {
@@ -35,19 +38,39 @@ object DepthProcessor {
         val confidenceRowStride = confidencePlane.rowStride
         val confidencePixelStride = confidencePlane.pixelStride
 
-        // Mask low-confidence pixels
-        for (y in 0 until maskHeight) {
-            for (x in 0 until maskWidth) {
-                val idx = y * width + x
-                val confOffset = y * confidenceRowStride + x * confidencePixelStride
-                val confidence = confidenceBuffer.get(confOffset).toInt() and 0xFF
-                if (confidence < CONFIDENCE_THRESHOLD) {
-                    depthArray[idx] = 0
+        var originalValidPixels = 0
+        var retainedValidPixels = 0
+        try {
+            // Mask low-confidence pixels.
+            for (y in 0 until maskHeight) {
+                for (x in 0 until maskWidth) {
+                    val idx = y * width + x
+                    val depthMm = depthArray[idx].toInt() and 0xFFFF
+                    if (depthMm > 0) {
+                        originalValidPixels += 1
+                    }
+
+                    val confOffset = y * confidenceRowStride + x * confidencePixelStride
+                    val confidence = confidenceBuffer.get(confOffset).toInt() and 0xFF
+                    if (confidence < CONFIDENCE_THRESHOLD) {
+                        depthArray[idx] = 0
+                    } else if (depthMm > 0) {
+                        retainedValidPixels += 1
+                    }
                 }
+            }
+        } finally {
+            confidenceImage.close()
+        }
+
+        // If masking removes almost all depth, keep original depth to avoid empty reconstruction.
+        if (originalValidPixels >= MIN_VALID_PIXELS_FOR_MASK_CHECK) {
+            val retainedRatio = retainedValidPixels.toFloat() / originalValidPixels.toFloat()
+            if (retainedRatio < MIN_RETAINED_VALID_RATIO) {
+                return originalDepth
             }
         }
 
-        confidenceImage.close()
         return depthArray
     }
 

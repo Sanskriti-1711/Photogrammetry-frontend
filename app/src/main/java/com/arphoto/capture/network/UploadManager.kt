@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Response
 import java.io.File
+import kotlin.math.min
 
 class UploadManager {
 
@@ -24,9 +25,10 @@ class UploadManager {
         metadata: CaptureMetadata
     ): Result<MeasurementResult> {
         return try {
-            validateRgbdPayload(rgbFiles, depthFiles, metadata)
-            val fileParts = buildRgbdFileParts(rgbFiles, depthFiles)
-            val formFields = buildMetadataFormFields(metadata, includeCategory = true)
+            val aligned = alignRgbdPayload(rgbFiles, depthFiles, metadata)
+            validateRgbdPayload(aligned.rgbFiles, aligned.depthFiles, aligned.metadata)
+            val fileParts = buildRgbdFileParts(aligned.rgbFiles, aligned.depthFiles)
+            val formFields = buildMetadataFormFields(aligned.metadata, includeCategory = true)
             toResult(api.uploadCapture(files = fileParts, formFields = formFields), "Upload")
         } catch (e: Exception) {
             Result.failure(e)
@@ -39,9 +41,28 @@ class UploadManager {
         metadata: CaptureMetadata
     ): Result<JsonObject> {
         return try {
-            validateRgbdPayload(rgbFiles, depthFiles, metadata)
-            val fileParts = buildRgbdFileParts(rgbFiles, depthFiles)
-            val formFields = buildMetadataFormFields(metadata, includeCategory = false)
+            if (rgbFiles.isEmpty()) {
+                throw IllegalArgumentException("No RGB frames available for classification.")
+            }
+
+            val aligned = alignRgbdPayload(rgbFiles, depthFiles, metadata)
+            val useHybridPayload = (
+                aligned.depthFiles.isNotEmpty()
+                    && aligned.metadata.frames.isNotEmpty()
+                    && aligned.rgbFiles.size == aligned.depthFiles.size
+                    && aligned.rgbFiles.size == aligned.metadata.frames.size
+                )
+
+            val fileParts = if (useHybridPayload) {
+                buildRgbdFileParts(aligned.rgbFiles, aligned.depthFiles)
+            } else {
+                buildRgbOnlyFileParts(rgbFiles)
+            }
+            val formFields = if (useHybridPayload) {
+                buildMetadataFormFields(aligned.metadata, includeCategory = true)
+            } else {
+                buildCategoryOnlyFormFields(metadata.category)
+            }
             toResult(api.classifyCapture(files = fileParts, formFields = formFields), "Classify")
         } catch (e: Exception) {
             Result.failure(e)
@@ -54,9 +75,10 @@ class UploadManager {
         metadata: CaptureMetadata
     ): Result<JsonObject> {
         return try {
-            validateRgbdPayload(rgbFiles, depthFiles, metadata)
-            val fileParts = buildRgbdFileParts(rgbFiles, depthFiles)
-            val formFields = buildMetadataFormFields(metadata, includeCategory = true)
+            val aligned = alignRgbdPayload(rgbFiles, depthFiles, metadata)
+            validateRgbdPayload(aligned.rgbFiles, aligned.depthFiles, aligned.metadata)
+            val fileParts = buildRgbdFileParts(aligned.rgbFiles, aligned.depthFiles)
+            val formFields = buildMetadataFormFields(aligned.metadata, includeCategory = true)
             toResult(api.reconstructCapture(files = fileParts, formFields = formFields), "Reconstruct")
         } catch (e: Exception) {
             Result.failure(e)
@@ -106,6 +128,17 @@ class UploadManager {
         return fileParts
     }
 
+    private fun buildRgbOnlyFileParts(
+        rgbFiles: List<File>
+    ): List<MultipartBody.Part> {
+        val fileParts = mutableListOf<MultipartBody.Part>()
+        rgbFiles.forEachIndexed { i, file ->
+            val requestBody = file.asRequestBody("image/jpeg".toMediaType())
+            fileParts += MultipartBody.Part.createFormData("rgb_$i", file.name, requestBody)
+        }
+        return fileParts
+    }
+
     private fun buildMetadataFormFields(
         metadata: CaptureMetadata,
         includeCategory: Boolean
@@ -123,6 +156,71 @@ class UploadManager {
                 .toRequestBody("text/plain".toMediaType())
         }
         return formFields
+    }
+
+    private fun buildCategoryOnlyFormFields(category: String): MutableMap<String, RequestBody> {
+        val formFields = mutableMapOf<String, RequestBody>()
+        if (category.isNotBlank()) {
+            formFields["category"] = category.toRequestBody("text/plain".toMediaType())
+        }
+        return formFields
+    }
+
+    private data class AlignedRgbdPayload(
+        val rgbFiles: List<File>,
+        val depthFiles: List<File>,
+        val metadata: CaptureMetadata
+    )
+
+    private fun alignRgbdPayload(
+        rgbFiles: List<File>,
+        depthFiles: List<File>,
+        metadata: CaptureMetadata
+    ): AlignedRgbdPayload {
+        if (rgbFiles.isEmpty() || depthFiles.isEmpty() || metadata.frames.isEmpty()) {
+            return AlignedRgbdPayload(rgbFiles, depthFiles, metadata)
+        }
+
+        val rgbByIdx = rgbFiles.mapNotNull { file ->
+            extractFrameIndex(file.name, "frame_")?.let { idx -> idx to file }
+        }.toMap()
+        val depthByIdx = depthFiles.mapNotNull { file ->
+            extractFrameIndex(file.name, "depth_")?.let { idx -> idx to file }
+        }.toMap()
+
+        val commonIdx = rgbByIdx.keys
+            .intersect(depthByIdx.keys)
+            .filter { idx -> idx in metadata.frames.indices }
+            .sorted()
+
+        if (commonIdx.isNotEmpty()) {
+            val alignedRgb = commonIdx.map { idx -> rgbByIdx.getValue(idx) }
+            val alignedDepth = commonIdx.map { idx -> depthByIdx.getValue(idx) }
+            val alignedFrames = commonIdx.map { idx -> metadata.frames[idx] }
+            return AlignedRgbdPayload(
+                rgbFiles = alignedRgb,
+                depthFiles = alignedDepth,
+                metadata = metadata.copy(frames = alignedFrames)
+            )
+        }
+
+        // Fallback for unexpected file names: trim by position.
+        val n = min(min(rgbFiles.size, depthFiles.size), metadata.frames.size)
+        if (n <= 0) {
+            return AlignedRgbdPayload(rgbFiles, depthFiles, metadata)
+        }
+        return AlignedRgbdPayload(
+            rgbFiles = rgbFiles.take(n),
+            depthFiles = depthFiles.take(n),
+            metadata = metadata.copy(frames = metadata.frames.take(n))
+        )
+    }
+
+    private fun extractFrameIndex(filename: String, prefix: String): Int? {
+        if (!filename.startsWith(prefix)) return null
+        val tail = filename.removePrefix(prefix)
+        val digits = tail.takeWhile { it.isDigit() }
+        return digits.toIntOrNull()
     }
 
     private fun <T> toResult(response: Response<T>, action: String): Result<T> {
