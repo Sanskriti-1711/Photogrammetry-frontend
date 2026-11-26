@@ -35,6 +35,9 @@ fun CaptureScreen(
     val previewFrame by viewModel.previewFrame.collectAsState()
     val taps by viewModel.taps.collectAsState()
     val tapMessage by viewModel.tapMessage.collectAsState()
+    val quality by viewModel.quality.collectAsState()
+    val pathWarning by viewModel.pathWarning.collectAsState()
+    val pathSummary by viewModel.pathSummary.collectAsState()
     val arCoreError by viewModel.arCoreError.collectAsState()
     val arCoreAvailable by viewModel.arCoreAvailable.collectAsState()
 
@@ -89,6 +92,7 @@ fun CaptureScreen(
                 TapMeasureOverlay(
                     previewFrame = previewFrame,
                     taps = taps,
+                    summary = pathSummary,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -140,6 +144,22 @@ fun CaptureScreen(
                     selectedCategory = selectedCategory,
                     onCategorySelected = { viewModel.selectCategory(it) }
                 )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                QualityChip(quality)
+                if (pathWarning.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = pathWarning,
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.weight(1f))

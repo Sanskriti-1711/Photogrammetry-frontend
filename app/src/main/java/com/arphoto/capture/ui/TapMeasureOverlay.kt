@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.arphoto.capture.data.PreviewFrame
 import com.arphoto.capture.data.TapPoint
 import com.arphoto.capture.measurement.TapProjection
+import com.arphoto.capture.quality.PathSummary
 
 private val MarkerColor = Color(0xFF4CD964)
 
@@ -28,6 +29,7 @@ private val MarkerColor = Color(0xFF4CD964)
 fun TapMeasureOverlay(
     previewFrame: PreviewFrame?,
     taps: List<TapPoint>,
+    summary: PathSummary? = null,
     modifier: Modifier = Modifier
 ) {
     if (previewFrame == null || taps.isEmpty()) return
@@ -69,7 +71,12 @@ fun TapMeasureOverlay(
                 drawLine(color = MarkerColor, start = a, end = b, strokeWidth = 4f)
 
                 val distance = taps[0].distanceTo(taps[1])
-                val layout = textMeasurer.measure("%.2f m straight-line".format(distance), valueStyle)
+                val text = if (summary != null) {
+                    "%.2f m \u00b1 %.2f m straight-line".format(distance, summary.uncertaintyM)
+                } else {
+                    "%.2f m straight-line".format(distance)
+                }
+                val layout = textMeasurer.measure(text, valueStyle)
                 val mid = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
                 val topLeft = Offset(
                     mid.x - layout.size.width / 2f,

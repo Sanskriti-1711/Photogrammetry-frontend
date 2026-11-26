@@ -17,7 +17,12 @@ import com.arphoto.capture.data.MeasurementResult
 import com.arphoto.capture.data.PreviewFrame
 import com.arphoto.capture.data.TapPoint
 import com.arphoto.capture.measurement.TapProjection
+import com.arphoto.capture.quality.CaptureQuality
+import com.arphoto.capture.quality.PathMonitor
+import com.arphoto.capture.quality.PathSummary
+import com.arphoto.capture.quality.QualityReport
 import com.google.ar.core.Frame
+import com.google.ar.core.TrackingState
 import com.google.gson.GsonBuilder
 import com.arphoto.capture.network.UploadManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +64,19 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     private val _tapMessage = MutableStateFlow("")
     val tapMessage: StateFlow<String> = _tapMessage
+
+    private val _quality = MutableStateFlow(QualityReport())
+    val quality: StateFlow<QualityReport> = _quality
+
+    private val _pathWarning = MutableStateFlow("")
+    val pathWarning: StateFlow<String> = _pathWarning
+
+    private val _pathSummary = MutableStateFlow<PathSummary?>(null)
+    val pathSummary: StateFlow<PathSummary?> = _pathSummary
+
+    private val pathMonitor = PathMonitor()
+    private var sharpnessBaseline = 0f
+    private var lastQualityAtNs = 0L
 
     private val capturedMetadata = mutableListOf<FrameMetadata>()
     private val rgbFiles = mutableListOf<File>()
@@ -114,6 +132,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val frame = arCoreManager.update() ?: return
+
+        trackMeasurementPath(frame)
+        maybeAnalyzeQuality(frame)
 
         if (!_isCapturing.value) {
             val previewImage = arCoreManager.capturePreviewImage(frame) ?: return
@@ -209,6 +230,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             _tapMessage.value = "Hold still until tracking recovers"
             return
         }
+        if (!_quality.value.canTap) {
+            _tapMessage.value = _quality.value.message
+            return
+        }
 
         val norm = TapProjection.displayToImageNorm(
             screenX = screenX,
@@ -238,6 +263,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
         _taps.value = _taps.value + point
         _tapMessage.value = ""
+        if (_taps.value.size >= 2) {
+            val summary = pathMonitor.close(_taps.value.first(), point)
+            _pathSummary.value = summary
+            _pathWarning.value = summary.warnings.firstOrNull() ?: ""
+        }
         Log.d(
             TAG,
             "tap ${point.label} world=(${point.x}, ${point.y}, ${point.z}) " +
@@ -248,11 +278,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     fun undoLastTap() {
         _taps.value = _taps.value.dropLast(1)
         _tapMessage.value = ""
+        resetPath()
     }
 
     fun clearTaps() {
         _taps.value = emptyList()
         _tapMessage.value = ""
+        resetPath()
     }
 
     fun getCaptureData(): Triple<List<File>, List<File>, CaptureMetadata> {
@@ -340,6 +372,68 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uploadState.value = UploadState.Idle
     }
 
+    private fun resetPath() {
+        pathMonitor.reset()
+        _pathWarning.value = ""
+        _pathSummary.value = null
+    }
+
+    private fun trackMeasurementPath(frame: Frame) {
+        if (_taps.value.isEmpty()) return
+        val position = frame.camera.pose.translation
+        val tracking = frame.camera.trackingState == TrackingState.TRACKING
+        val warning = pathMonitor.update(
+            x = position[0],
+            y = position[1],
+            z = position[2],
+            timestampNs = frame.timestamp,
+            tracking = tracking
+        )
+        if (warning != null) _pathWarning.value = warning
+    }
+
+    /** Lighting and clarity, on the preview bitmap, at most twice a second. */
+    private fun maybeAnalyzeQuality(frame: Frame) {
+        if (frame.timestamp - lastQualityAtNs < QUALITY_INTERVAL_NS) return
+        lastQualityAtNs = frame.timestamp
+
+        val bitmap = _previewFrame.value?.bitmap ?: return
+        val depthValid = sampleDepthValidity(frame)
+        val (luma, width) = CaptureQuality.lumaFromBitmap(bitmap, step = 4)
+        if (width <= 0) return
+        val height = luma.size / width
+        if (height <= 0) return
+
+        val report = CaptureQuality.fromLuma(
+            luma = luma,
+            width = width,
+            height = height,
+            depthValidFraction = depthValid,
+            sharpnessBaseline = sharpnessBaseline
+        )
+        sharpnessBaseline = maxOf(sharpnessBaseline, report.sharpness)
+        _quality.value = report
+    }
+
+    private fun sampleDepthValidity(frame: Frame): Float {
+        if (!arCoreManager.supportsDepth) return -1f
+        val depthImage = try {
+            frame.acquireDepthImage16Bits()
+        } catch (_: Exception) {
+            return -1f
+        }
+        return try {
+            val shorts = depthImage.planes[0].buffer.asShortBuffer()
+            val samples = ShortArray(shorts.remaining())
+            shorts.get(samples)
+            CaptureQuality.depthValidFraction(samples)
+        } catch (_: Exception) {
+            -1f
+        } finally {
+            depthImage.close()
+        }
+    }
+
     private fun cameraPose(frame: Frame): FloatArray =
         FloatArray(16).also { frame.camera.pose.toMatrix(it, 0) }
 
@@ -400,6 +494,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         private const val TAG = "TapMeasure"
         private const val MIN_TAP_SEPARATION_M = 0.05f
+        private const val QUALITY_INTERVAL_NS = 500_000_000L
     }
 }
 

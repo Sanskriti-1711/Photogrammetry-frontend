@@ -34,6 +34,10 @@ class ARCoreManager(private val context: Context) {
     private val _isArCoreAvailable = MutableStateFlow(true)
     val isArCoreAvailable: StateFlow<Boolean> = _isArCoreAvailable
 
+    /** True when the device supports ARCore depth, needed by the quality check. */
+    val supportsDepth: Boolean
+        get() = depthSupported
+
     data class CapturedFrame(
         val rgbImage: Image,
         val depthImage: Image?,
