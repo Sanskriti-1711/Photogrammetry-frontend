@@ -2,6 +2,7 @@ package com.arphoto.capture.arcore
 
 import android.content.Context
 import android.media.Image
+import android.util.Log
 import com.google.ar.core.*
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.SessionPausedException
@@ -14,6 +15,7 @@ import com.arphoto.capture.data.FrameMetadata
 import com.arphoto.capture.data.TapHit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.EnumSet
 
 class ARCoreManager(private val context: Context) {
 
@@ -60,6 +62,10 @@ class ARCoreManager(private val context: Context) {
                     focusMode = Config.FocusMode.AUTO
                 }
                 configure(config)
+                // ARCore picks a small CPU image (often 640x480) by default. The
+                // preview, the tap mapping and the focus all suffer for it, so ask
+                // for the largest configuration that still provides depth.
+                chooseLargestCameraConfig(this)
             }
             _isArCoreAvailable.value = true
             _errorMessage.value = ""
@@ -90,6 +96,32 @@ class ARCoreManager(private val context: Context) {
         }
     }
 
+    private fun chooseLargestCameraConfig(session: Session) {
+        try {
+            val filter = CameraConfigFilter(session).setTargetFps(
+                EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
+            )
+            val configs = session.getSupportedCameraConfigs(filter)
+            if (configs.isEmpty()) return
+
+            val withDepth = configs.filter {
+                it.depthSensorUsage == CameraConfig.DepthSensorUsage.REQUIRE_AND_USE
+            }
+            val candidates = withDepth.ifEmpty { configs }
+            val best = candidates.maxByOrNull { it.imageSize.width * it.imageSize.height } ?: return
+
+            session.cameraConfig = best
+            Log.d(
+                TAG,
+                "camera config: image=${best.imageSize.width}x${best.imageSize.height} " +
+                    "texture=${best.textureSize.width}x${best.textureSize.height} " +
+                    "depth=${best.depthSensorUsage} (of ${configs.size} options)"
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "camera config selection failed: ${e.message}")
+        }
+    }
+
     fun update(): Frame? {
         val session = session ?: return null
 
@@ -114,14 +146,49 @@ class ARCoreManager(private val context: Context) {
      * Hit-test a pixel of the camera image currently on screen.
      * Returns null when there is no frame, tracking has dropped, or nothing was hit.
      */
-    fun hitTest(imageX: Float, imageY: Float): TapHit? {
-        val frame = lastFrame ?: return null
-        if (frame.camera.trackingState != TrackingState.TRACKING) return null
+    fun hitTest(imageX: Float, imageY: Float, imageWidth: Int, imageHeight: Int): TapHit? {
+        val frame = lastFrame
+        if (frame == null) {
+            Log.d(TAG, "hitTest: no frame to test against")
+            return null
+        }
+        if (frame.camera.trackingState != TrackingState.TRACKING) {
+            Log.d(TAG, "hitTest: tracking is ${frame.camera.trackingState}")
+            return null
+        }
 
+        hitAt(frame, imageX, imageY)?.let { return it }
+
+        // The CPU camera image is small (often 640x480), so a fingertip covers a
+        // lot of pixels. Probe a small neighbourhood before reporting nothing.
+        val stepX = imageWidth * 0.02f
+        val stepY = imageHeight * 0.02f
+        for (ring in 1..2) {
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val probeX = imageX + dx * ring * stepX
+                    val probeY = imageY + dy * ring * stepY
+                    if (probeX < 0f || probeY < 0f) continue
+                    if (probeX >= imageWidth || probeY >= imageHeight) continue
+                    val found = hitAt(frame, probeX, probeY)
+                    if (found != null) {
+                        Log.d(TAG, "hitTest: probed from ($imageX, $imageY) to ($probeX, $probeY)")
+                        return found
+                    }
+                }
+            }
+        }
+
+        Log.d(TAG, "hitTest: nothing hit at (${imageX.toInt()}, ${imageY.toInt()})")
+        return null
+    }
+
+    private fun hitAt(frame: Frame, imageX: Float, imageY: Float): TapHit? {
         val hits = try {
             frame.hitTest(imageX, imageY)
         } catch (e: Exception) {
-            _errorMessage.value = "Hit test failed: ${e.message ?: "Unknown error"}"
+            Log.d(TAG, "hitTest threw: ${e.message}")
             return null
         }
 
@@ -249,5 +316,9 @@ class ARCoreManager(private val context: Context) {
         lastFrame = null
         session?.close()
         session = null
+    }
+
+    companion object {
+        private const val TAG = "TapMeasure"
     }
 }

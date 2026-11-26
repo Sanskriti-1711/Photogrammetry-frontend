@@ -63,8 +63,10 @@ class FrameExporter(private val context: Context) {
             out
         )
         val jpegBytes = out.toByteArray()
+        // The ARCore CPU image is already small (often 640x480), so do not halve
+        // it again: a 320x240 preview makes tapping and focusing impossible.
         val options = BitmapFactory.Options().apply {
-            inSampleSize = 2
+            inSampleSize = 1
         }
         return BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, options)
     }

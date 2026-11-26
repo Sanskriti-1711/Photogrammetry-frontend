@@ -18,8 +18,13 @@ data class QualityReport(
     /** Fraction of usable depth pixels, or -1 when depth was not sampled. */
     val depthValidFraction: Float = -1f
 ) {
+    /**
+     * Only unusable depth stops a tap. Poor light is surfaced as a warning, but
+     * it must not make the feature unusable in a dim pit - there the hit test
+     * itself fails and says why.
+     */
     val canTap: Boolean
-        get() = level != QualityLevel.BLOCK
+        get() = !(depthValidFraction >= 0f && depthValidFraction < CaptureQuality.DEPTH_BLOCK)
 }
 
 /**

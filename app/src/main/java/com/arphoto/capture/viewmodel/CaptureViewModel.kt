@@ -222,15 +222,25 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
      */
     fun addTap(screenX: Float, screenY: Float, viewWidth: Int, viewHeight: Int) {
         val frame = _previewFrame.value
+        Log.d(
+            TAG,
+            "tap at screen=($screenX, $screenY) view=${viewWidth}x$viewHeight " +
+                "frame=${frame?.imageWidth}x${frame?.imageHeight} " +
+                "bitmap=${frame?.bitmap?.width}x${frame?.bitmap?.height} " +
+                "tracking=${arCoreManager.trackingState.value} quality=${_quality.value.level}"
+        )
         if (frame == null || viewWidth <= 0 || viewHeight <= 0) {
+            Log.d(TAG, "tap rejected: no preview frame yet")
             _tapMessage.value = "No camera frame yet - aim at the asset"
             return
         }
         if (arCoreManager.trackingState.value != "TRACKING") {
+            Log.d(TAG, "tap rejected: tracking=${arCoreManager.trackingState.value}")
             _tapMessage.value = "Hold still until tracking recovers"
             return
         }
         if (!_quality.value.canTap) {
+            Log.d(TAG, "tap rejected: quality=${_quality.value.message}")
             _tapMessage.value = _quality.value.message
             return
         }
@@ -245,11 +255,22 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             rotationDegrees = TapProjection.PREVIEW_ROTATION_DEGREES
         )
 
+        val imageX = norm[0] * frame.imageWidth
+        val imageY = norm[1] * frame.imageHeight
+        Log.d(
+            TAG,
+            "tap mapped to image=($imageX, $imageY) " +
+                "norm=(${norm[0]}, ${norm[1]}) rotation=${TapProjection.PREVIEW_ROTATION_DEGREES}"
+        )
+
         val hit = arCoreManager.hitTest(
-            imageX = norm[0] * frame.imageWidth,
-            imageY = norm[1] * frame.imageHeight
+            imageX = imageX,
+            imageY = imageY,
+            imageWidth = frame.imageWidth,
+            imageHeight = frame.imageHeight
         )
         if (hit == null) {
+            Log.d(TAG, "tap rejected: no hit at image ($imageX, $imageY)")
             _tapMessage.value = "No depth here - aim at the surface, not the edge silhouette"
             return
         }
@@ -257,6 +278,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         val point = TapPoint(_taps.value.size, hit.x, hit.y, hit.z, hit.type)
         val previous = _taps.value.lastOrNull()
         if (previous != null && previous.distanceTo(point) < MIN_TAP_SEPARATION_M) {
+            val gap = previous.distanceTo(point)
+            Log.d(TAG, "tap rejected: ${gap * 100} cm from the previous point")
             _tapMessage.value = "That is the same point - move to the next end"
             return
         }
@@ -459,7 +482,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     private fun decodePreviewBitmap(file: File): Bitmap? {
         val options = BitmapFactory.Options().apply {
-            inSampleSize = 2
+            inSampleSize = 1
         }
         return runCatching { BitmapFactory.decodeFile(file.absolutePath, options) }.getOrNull()
     }
