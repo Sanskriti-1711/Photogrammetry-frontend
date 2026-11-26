@@ -14,7 +14,11 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
-        buildConfigField("String", "BASE_URL", "\"https://redemandable-proindustrial-shanel.ngrok-free.dev/\"")
+        // Default reaches a backend running on the development machine from the
+        // Android emulator. For a physical phone pass the LAN address:
+        //   ./gradlew assembleDebug -PbackendUrl=http://192.168.1.101:5000/
+        val backendUrl = (findProperty("backendUrl") as String?) ?: "http://10.0.2.2:5000/"
+        buildConfigField("String", "BASE_URL", "\"$backendUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

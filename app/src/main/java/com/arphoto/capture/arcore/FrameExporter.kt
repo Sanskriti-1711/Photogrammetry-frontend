@@ -135,20 +135,45 @@ class FrameExporter(private val context: Context) {
         out.writeInt(crc.value.toInt())
     }
 
+    /**
+     * Convert a YUV_420_888 image to NV21.
+     *
+     * The planes are strided: rowStride usually exceeds width and the chroma
+     * planes are often interleaved (pixelStride 2). Copying the plane buffers
+     * back to back as if they were packed produces skewed, colour-shifted
+     * frames on most devices, so walk the strides instead.
+     */
     private fun imageToByteArray(image: Image): ByteArray {
-        val yBuffer = image.planes[0].buffer
-        val uBuffer = image.planes[1].buffer
-        val vBuffer = image.planes[2].buffer
+        val width = image.width
+        val height = image.height
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
 
-        val ySize = yBuffer.remaining()
-        val uSize = uBuffer.remaining()
-        val vSize = vBuffer.remaining()
+        val chromaWidth = width / 2
+        val chromaHeight = height / 2
+        val frameSize = width * height
+        val nv21 = ByteArray(frameSize + 2 * chromaWidth * chromaHeight)
 
-        val nv21 = ByteArray(ySize + uSize + vSize)
+        // Luma: one contiguous run of `width` bytes per row (rowStride may pad).
+        val yBuffer = yPlane.buffer.duplicate()
+        for (row in 0 until height) {
+            yBuffer.position(row * yPlane.rowStride)
+            yBuffer.get(nv21, row * width, width)
+        }
 
-        yBuffer.get(nv21, 0, ySize)
-        vBuffer.get(nv21, ySize, vSize)
-        uBuffer.get(nv21, ySize + vSize, uSize)
+        // Chroma: NV21 is interleaved VU, so read V then U at their own strides.
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
+        var pos = frameSize
+        for (row in 0 until chromaHeight) {
+            val vRow = row * vPlane.rowStride
+            val uRow = row * uPlane.rowStride
+            for (col in 0 until chromaWidth) {
+                nv21[pos++] = vBuffer.get(vRow + col * vPlane.pixelStride)
+                nv21[pos++] = uBuffer.get(uRow + col * uPlane.pixelStride)
+            }
+        }
 
         return nv21
     }

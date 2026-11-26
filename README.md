@@ -28,16 +28,20 @@ Python backend and shows the reconstructed asset measurements.
 
 ## Backend URL
 
-`BASE_URL` is a `BuildConfig` field defined in `app/build.gradle.kts`:
+`BASE_URL` is a `BuildConfig` field set in `app/build.gradle.kts` from the
+optional `backendUrl` Gradle property, defaulting to
+`http://10.0.2.2:5000/` (the host machine as seen from the emulator):
 
-```kotlin
-buildConfigField("String", "BASE_URL", "\"https://<your-host>/\"")
+```bash
+# emulator, backend on this machine (default, nothing to pass)
+./gradlew assembleDebug
+
+# physical phone on the same Wi-Fi
+./gradlew assembleDebug -PbackendUrl=http://192.168.1.101:5000/
+
+# tunnelled backend (ngrok)
+./gradlew assembleDebug -PbackendUrl=https://<id>.ngrok-free.dev/
 ```
-
-- Android emulator → `http://10.0.2.2:5000/`
-- Physical device on the same network → `http://<your-lan-ip>:5000/`
-- Tunnelled backend (ngrok) → keep the trailing slash, e.g.
-  `https://<id>.ngrok-free.dev/`
 
 The URL must end with `/` (Retrofit requirement) and cleartext HTTP is enabled
 in the manifest for local development. `ApiConfig` also sends
@@ -53,6 +57,11 @@ cd Photogrammetry-frontend
 
 # install straight to a connected device
 ./gradlew installDebug
+
+# low-RAM machines: keep the build in one JVM with a small heap
+GRADLE_USER_HOME=../.build/gradle-home JAVA_HOME=<jdk> ./gradlew --no-daemon \
+  -Dorg.gradle.jvmargs="-Xmx1024m -XX:MaxMetaspaceSize=384m" \
+  -Pkotlin.compiler.execution.strategy=in-process assembleDebug
 ```
 
 Gradle 9.2.1 is provided by the wrapper; the build uses AGP 9.0.1, Kotlin 2.2.10
@@ -79,7 +88,7 @@ app/src/main/java/com/arphoto/capture/
 ## Testing end-to-end
 
 1. Start the backend: `python -m api.app` (see `../Photogrammetry-backend_andriod`).
-2. Set `BASE_URL` in `app/build.gradle.kts`, sync Gradle.
+2. Build with the matching `-PbackendUrl=...` (see [Backend URL](#backend-url)).
 3. Run the app on a device/emulator, pick a category.
 4. Capture, stop, then tap **Process + Measure**.
 5. Read the results screen (or **Classify** / **Reconstruct** / **Pose Sanity**
