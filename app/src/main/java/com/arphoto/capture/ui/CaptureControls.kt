@@ -1,13 +1,36 @@
 package com.arphoto.capture.ui
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+/**
+ * Bottom bar for the capture screen. One primary action at a time: start or
+ * stop the capture, then process what was captured. Classify, reconstruct and
+ * the pose check are secondary and stay as quiet text buttons.
+ */
 @Composable
 fun CaptureControls(
     isCapturing: Boolean,
@@ -24,85 +47,73 @@ fun CaptureControls(
     busyOperation: String?,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Frame count
-            Text(
-                text = "Frames Captured: $frameCount",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            // Tracking state
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (trackingState == "TRACKING")
-                        MaterialTheme.colorScheme.primaryContainer
-                    else
-                        MaterialTheme.colorScheme.errorContainer
-                ),
-                modifier = Modifier.padding(bottom = 16.dp)
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Tracking: $trackingState",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    text = if (frameCount == 1) "1 frame" else "$frameCount frames",
+                    style = MaterialTheme.typography.titleMedium
                 )
+                TrackingPill(trackingState)
             }
 
-            // Capture button
+            Spacer(modifier = Modifier.height(12.dp))
+
             Button(
                 onClick = onToggleCapture,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp),
+                    .height(52.dp),
                 enabled = !isBusy && (arCaptureEnabled || isCapturing),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCapturing)
+                    containerColor = if (isCapturing) {
                         MaterialTheme.colorScheme.error
-                    else
+                    } else {
                         MaterialTheme.colorScheme.primary
+                    }
                 )
             ) {
                 Text(
-                    text = if (isCapturing) {
-                        "Stop Capture"
-                    } else if (!arCaptureEnabled) {
-                        "AR Capture Unavailable"
-                    } else {
-                        "Start Capture"
+                    text = when {
+                        isCapturing -> "Stop Capture"
+                        !arCaptureEnabled -> "AR Capture Unavailable"
+                        else -> "Start Capture"
                     },
                     style = MaterialTheme.typography.titleMedium
                 )
             }
 
-            if (isBusy && !busyOperation.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
+            if (isBusy) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "$busyOperation in progress...",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "${busyOperation ?: "Upload"} in progress...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (showActionButtons) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Button(
                     onClick = onProcess,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
+                        .height(52.dp),
                     enabled = !isBusy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
                     )
                 ) {
                     Text(
@@ -110,40 +121,68 @@ fun CaptureControls(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onClassify,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    enabled = !isBusy
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Text(text = "Classify")
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onReconstruct,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    enabled = !isBusy
-                ) {
-                    Text(text = "Reconstruct")
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onPoseSanity,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    enabled = !isBusy
-                ) {
-                    Text(text = "Pose Sanity")
+                    TextButton(onClick = onClassify, enabled = !isBusy) {
+                        Text("Classify")
+                    }
+                    TextButton(onClick = onReconstruct, enabled = !isBusy) {
+                        Text("Reconstruct")
+                    }
+                    TextButton(onClick = onPoseSanity, enabled = !isBusy) {
+                        Text("Pose check")
+                    }
                 }
             }
+        }
+    }
+}
+
+/** Tracking state as a small dot and a word, instead of a wide banner. */
+@Composable
+private fun TrackingPill(trackingState: String) {
+    val tracking = trackingState == "TRACKING"
+    val container = if (tracking) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val content = if (tracking) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    val label = if (tracking) {
+        "Tracking"
+    } else {
+        trackingState.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+    }
+
+    Surface(
+        color = container,
+        contentColor = content,
+        shape = RoundedCornerShape(50)
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 180.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(content, CircleShape)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
