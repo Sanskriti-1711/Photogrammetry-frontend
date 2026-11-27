@@ -22,8 +22,10 @@ private val MarkerColor = Color(0xFF4CD964)
 
 /**
  * Draws the tapped points where they are in the world, plus the straight-line
- * distance between the first two. Markers are reprojected every preview frame,
- * so they stay on the surface while the phone moves.
+ * distance between the first two when that is the measurement (2-tap modes).
+ * Three-tap modes are fitted by the backend (a rim circle, an opening), so the
+ * A-B distance is not the answer and is not shown. Markers are reprojected
+ * every preview frame, so they stay on the surface while the phone moves.
  */
 @Composable
 fun TapMeasureOverlay(
@@ -64,7 +66,8 @@ fun TapMeasureOverlay(
 
         val screenPoints = taps.map { toScreen(it) }
 
-        if (screenPoints.size >= 2) {
+        // A 3-tap mode is measured by the backend fit, so A-B is not the value.
+        if (taps.size == 2) {
             val a = screenPoints[0]
             val b = screenPoints[1]
             if (a != null && b != null) {
