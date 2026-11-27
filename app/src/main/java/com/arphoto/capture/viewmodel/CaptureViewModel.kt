@@ -83,6 +83,16 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     private val rgbFiles = mutableListOf<File>()
     private val depthFiles = mutableListOf<File>()
 
+    val torchOn: StateFlow<Boolean> = arCoreManager.torchOn
+
+    /** Torch for low light; the message stays empty unless the device refuses. */
+    fun toggleTorch() {
+        val wanted = !arCoreManager.torchOn.value
+        if (!arCoreManager.setTorch(wanted)) {
+            _tapMessage.value = "This device will not switch the light on while the camera is open"
+        }
+    }
+
     val trackingState = arCoreManager.trackingState
     val arCoreError = arCoreManager.errorMessage
     val arCoreAvailable = arCoreManager.isArCoreAvailable
@@ -230,6 +240,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 "bitmap=${frame?.bitmap?.width}x${frame?.bitmap?.height} " +
                 "tracking=${arCoreManager.trackingState.value} quality=${_quality.value.level}"
         )
+        // Points belong to a capture session: the operator starts the capture,
+        // walks the asset and double taps the ends of what is being measured.
+        if (!_isCapturing.value) {
+            Log.d(TAG, "tap ignored: capture not started")
+            _tapMessage.value = "Start Capture first, then double tap the point"
+            return
+        }
         if (frame == null || viewWidth <= 0 || viewHeight <= 0) {
             Log.d(TAG, "tap rejected: no preview frame yet")
             _tapMessage.value = "No camera frame yet - aim at the asset"

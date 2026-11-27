@@ -50,15 +50,23 @@ class QualityGuardTest {
     }
 
     @Test
-    fun unusableDepthBlocksEvenInGoodLight() {
+    fun weakDepthWarnsButStillAllowsATap() {
         val width = 40
         val height = 40
         val luma = FloatArray(width * height) { index ->
             if (((index % width) / 4 + (index / width) / 4) % 2 == 0) 140f else 190f
         }
         val report = CaptureQuality.fromLuma(luma, width, height, depthValidFraction = 0.05f)
-        assertEquals(QualityLevel.BLOCK, report.level)
+        assertEquals(QualityLevel.WARN, report.level)
         assertTrue(report.message.contains("Depth"))
+        assertTrue(report.canTap)
+    }
+
+    @Test
+    fun darkPitStillAllowsATap() {
+        val report = CaptureQuality.fromLuma(flat(6f), 40, 40, depthValidFraction = 0.05f)
+        assertEquals(QualityLevel.BLOCK, report.level)
+        assertTrue(report.canTap)
     }
 
     @Test

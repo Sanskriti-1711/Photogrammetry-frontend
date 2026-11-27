@@ -1,6 +1,8 @@
 package com.arphoto.capture.arcore
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.Image
 import android.util.Log
 import com.google.ar.core.*
@@ -16,11 +18,18 @@ import com.arphoto.capture.data.TapHit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.EnumSet
+import kotlin.math.sqrt
 
 class ARCoreManager(private val context: Context) {
 
     private var session: Session? = null
     private var depthSupported: Boolean = false
+    private val cameraManager =
+        context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+
+    private val _torchOn = MutableStateFlow(false)
+    /** Torch state, for the toggle in the capture screen. */
+    val torchOn: StateFlow<Boolean> = _torchOn
 
     /**
      * The last frame returned by Session.update(). An ARCore Frame is only valid
@@ -157,7 +166,15 @@ class ARCoreManager(private val context: Context) {
             return null
         }
 
-        hitAt(frame, imageX, imageY)?.let { return it }
+        val directHits = try {
+            frame.hitTest(imageX, imageY)
+        } catch (e: Exception) {
+            Log.d(TAG, "hitTest threw: ${e.message}")
+            emptyList()
+        }
+        Log.d(TAG, "hitTest: ${directHits.size} hits at (${imageX.toInt()}, ${imageY.toInt()}) " +
+            directHits.joinToString { "${it.trackable?.javaClass?.simpleName}@${(it.distance * 100).toInt() / 100f}m" })
+        hitFromHits(directHits)?.let { return it }
 
         // The CPU camera image is small (often 640x480), so a fingertip covers a
         // lot of pixels. Probe a small neighbourhood before reporting nothing.
@@ -171,7 +188,11 @@ class ARCoreManager(private val context: Context) {
                     val probeY = imageY + dy * ring * stepY
                     if (probeX < 0f || probeY < 0f) continue
                     if (probeX >= imageWidth || probeY >= imageHeight) continue
-                    val found = hitAt(frame, probeX, probeY)
+                    val found = try {
+                        hitFromHits(frame.hitTest(probeX, probeY))
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (found != null) {
                         Log.d(TAG, "hitTest: probed from ($imageX, $imageY) to ($probeX, $probeY)")
                         return found
@@ -180,18 +201,21 @@ class ARCoreManager(private val context: Context) {
             }
         }
 
+        // No plane and no depth point: a plain wall, a trench wall or a surface
+        // ARCore has not tracked yet. Read the depth map at the tapped pixel and
+        // unproject it, which is the point the operator is actually pointing at.
+        val depthHit = depthSampleAt(frame, imageX, imageY, imageWidth, imageHeight)
+        if (depthHit != null) {
+            Log.d(TAG, "hitTest: depth sample at (${imageX.toInt()}, ${imageY.toInt()}) " +
+                "-> world=(${depthHit.x}, ${depthHit.y}, ${depthHit.z}) distance=${depthHit.distance}")
+            return depthHit
+        }
+
         Log.d(TAG, "hitTest: nothing hit at (${imageX.toInt()}, ${imageY.toInt()})")
         return null
     }
 
-    private fun hitAt(frame: Frame, imageX: Float, imageY: Float): TapHit? {
-        val hits = try {
-            frame.hitTest(imageX, imageY)
-        } catch (e: Exception) {
-            Log.d(TAG, "hitTest threw: ${e.message}")
-            return null
-        }
-
+    private fun hitFromHits(hits: List<HitResult>): TapHit? {
         // Prefer a depth sample: that is the surface being aimed at, and a plane
         // can sit well behind it. Fall back to the nearest tracked hit.
         val tracked = hits.filter { it.trackable?.trackingState == TrackingState.TRACKING }
@@ -212,6 +236,101 @@ class ARCoreManager(private val context: Context) {
             },
             distance = hit.distance
         )
+    }
+
+    /**
+     * Read the depth map under a tapped image pixel and unproject it to a world
+     * point. The depth image is aligned with the camera image, so only a
+     * normalised mapping is needed when the two differ in resolution. A 3x3
+     * median rejects the single bad pixel a silhouette edge produces.
+     */
+    private fun depthSampleAt(
+        frame: Frame,
+        imageX: Float,
+        imageY: Float,
+        imageWidth: Int,
+        imageHeight: Int
+    ): TapHit? {
+        val depth = try {
+            frame.acquireDepthImage16Bits()
+        } catch (e: Exception) {
+            Log.d(TAG, "depth sample: no depth image (${e.message})")
+            return null
+        }
+        return try {
+            val metres = medianDepthMetres(depth, imageX, imageY, imageWidth, imageHeight)
+            if (metres == null) {
+                Log.d(TAG, "depth sample: no usable depth at (${imageX.toInt()}, ${imageY.toInt()})")
+                return null
+            }
+
+            val intrinsics = frame.camera.imageIntrinsics
+            val fx = intrinsics.focalLength[0]
+            val fy = intrinsics.focalLength[1]
+            val cx = intrinsics.principalPoint[0]
+            val cy = intrinsics.principalPoint[1]
+            if (fx <= 0f || fy <= 0f || imageWidth <= 0 || imageHeight <= 0) return null
+
+            // Camera looks down -Z with +Y up; the image has y growing down.
+            val rayX = (imageX - cx) / fx
+            val rayY = -(imageY - cy) / fy
+            val rayZ = -1f
+            val rayLength = sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ)
+            val scale = metres / rayLength
+            val offsetX = rayX * scale
+            val offsetY = rayY * scale
+            val offsetZ = rayZ * scale
+
+            val pose = FloatArray(16)
+            frame.camera.pose.toMatrix(pose, 0)
+            // Column-major: columns 0..2 are the camera axes in world space.
+            TapHit(
+                x = pose[12] + pose[0] * offsetX + pose[4] * offsetY + pose[8] * offsetZ,
+                y = pose[13] + pose[1] * offsetX + pose[5] * offsetY + pose[9] * offsetZ,
+                z = pose[14] + pose[2] * offsetX + pose[6] * offsetY + pose[10] * offsetZ,
+                type = "DEPTH_SAMPLE",
+                distance = metres
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "depth sample failed: ${e.message}")
+            null
+        } finally {
+            depth.close()
+        }
+    }
+
+    private fun medianDepthMetres(
+        depth: Image,
+        imageX: Float,
+        imageY: Float,
+        imageWidth: Int,
+        imageHeight: Int
+    ): Float? {
+        val plane = depth.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val pixelStride = maxOf(plane.pixelStride, 2)
+        val rowStride = plane.rowStride
+        val px = ((imageX / imageWidth) * depth.width).toInt().coerceIn(0, depth.width - 1)
+        val py = ((imageY / imageHeight) * depth.height).toInt().coerceIn(0, depth.height - 1)
+
+        val samples = ArrayList<Float>(9)
+        for (dy in -1..1) {
+            val y = py + dy
+            if (y < 0 || y >= depth.height) continue
+            for (dx in -1..1) {
+                val x = px + dx
+                if (x < 0 || x >= depth.width) continue
+                val offset = y * rowStride + x * pixelStride
+                if (offset < 0 || offset + 1 >= buffer.limit()) continue
+                val millimetres = (buffer.get(offset).toInt() and 0xFF) or
+                    ((buffer.get(offset + 1).toInt() and 0xFF) shl 8)
+                val metres = millimetres / 1000f
+                if (metres > 0.1f && metres < 10f) samples.add(metres)
+            }
+        }
+        if (samples.size < 5) return null
+        samples.sort()
+        return samples[samples.size / 2]
     }
 
     fun captureFrame(frame: Frame): CapturedFrame? {
@@ -290,6 +409,45 @@ class ARCoreManager(private val context: Context) {
         } catch (e: Exception) {
             _errorMessage.value = "Preview frame unavailable: ${e.message ?: "Unknown error"}"
             null
+        }
+    }
+
+    /** True when the active camera configuration has a usable flash unit. */
+    val flashAvailable: Boolean
+        get() {
+            val manager = cameraManager ?: return false
+            val cameraId = session?.cameraConfig?.cameraId ?: return false
+            return try {
+                manager.getCameraCharacteristics(cameraId)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } catch (e: Exception) {
+                Log.d(TAG, "flash check failed: ${e.message}")
+                false
+            }
+        }
+
+    /**
+     * Torch for low light. Config.FlashMode arrived in ARCore 1.45: the session
+     * owns the camera, so CameraManager.setTorchMode would fail with
+     * CAMERA_IN_USE and the LED has to be switched through ARCore instead.
+     */
+    fun setTorch(enabled: Boolean): Boolean {
+        val currentSession = session ?: return false
+        if (enabled && !flashAvailable) {
+            Log.d(TAG, "torch: this camera configuration has no flash")
+            return false
+        }
+        return try {
+            val config = currentSession.config
+            config.flashMode = if (enabled) Config.FlashMode.TORCH else Config.FlashMode.OFF
+            currentSession.configure(config)
+            _torchOn.value = enabled
+            Log.d(TAG, "torch ${if (enabled) "on" else "off"}")
+            true
+        } catch (e: Exception) {
+            Log.d(TAG, "torch ${if (enabled) "on" else "off"} failed: ${e.message}")
+            _torchOn.value = false
+            false
         }
     }
 

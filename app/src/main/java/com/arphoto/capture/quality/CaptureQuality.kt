@@ -19,12 +19,14 @@ data class QualityReport(
     val depthValidFraction: Float = -1f
 ) {
     /**
-     * Only unusable depth stops a tap. Poor light is surfaced as a warning, but
-     * it must not make the feature unusable in a dim pit - there the hit test
-     * itself fails and says why.
+     * Nothing here stops a tap. Poor light and weak depth are surfaced on the
+     * chip, but the tap itself goes through and the hit test decides: it is the
+     * only check that knows whether there is a surface under the finger. A field
+     * session showed the depth gate rejecting taps that then hit fine, because
+     * the live depth map lags the frame by a beat.
      */
     val canTap: Boolean
-        get() = !(depthValidFraction >= 0f && depthValidFraction < CaptureQuality.DEPTH_BLOCK)
+        get() = true
 }
 
 /**
@@ -88,7 +90,7 @@ object CaptureQuality {
             mean > BRIGHT_BLOCK -> blocks += "Too much glare - tilt away from the light"
         }
         if (depthValidFraction >= 0f && depthValidFraction < DEPTH_BLOCK) {
-            blocks += "Depth is unreliable here - move closer or change the angle"
+            warns += "Depth is unreliable here - move closer or change the angle"
         }
 
         if (mean >= DARK_BLOCK && mean < DARK_WARN) warns += "Getting dark - move into better light"
@@ -102,6 +104,7 @@ object CaptureQuality {
         if (depthValidFraction in DEPTH_BLOCK..DEPTH_WARN) {
             warns += "Weak depth - move closer or change the angle"
         }
+        // DEPTH_BLOCK is now a warning line, not a gate; keep the constant name.
 
         val level = when {
             blocks.isNotEmpty() -> QualityLevel.BLOCK

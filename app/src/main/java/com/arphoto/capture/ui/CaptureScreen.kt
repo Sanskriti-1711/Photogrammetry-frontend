@@ -40,6 +40,7 @@ fun CaptureScreen(
     val pathSummary by viewModel.pathSummary.collectAsState()
     val arCoreError by viewModel.arCoreError.collectAsState()
     val arCoreAvailable by viewModel.arCoreAvailable.collectAsState()
+    val torchOn by viewModel.torchOn.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.initializeARCore()
@@ -77,9 +78,14 @@ fun CaptureScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            viewModel.addTap(offset.x, offset.y, size.width, size.height)
-                        }
+                        // A double tap places one point: a single tap is too easy
+                        // to trigger while walking the asset, and a stray point
+                        // corrupts the measurement.
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                viewModel.addTap(offset.x, offset.y, size.width, size.height)
+                            }
+                        )
                     }
             ) {
                 Image(
@@ -152,6 +158,24 @@ fun CaptureScreen(
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
                 QualityChip(quality)
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { viewModel.toggleTorch() },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (torchOn) "Turn light off" else "Turn light on",
+                        maxLines = 1
+                    )
+                }
+                if (isCapturing && taps.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Double tap both ends to measure",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 if (pathWarning.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(

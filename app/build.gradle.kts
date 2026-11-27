@@ -55,7 +55,8 @@ android {
 
 dependencies {
     // ARCore
-    implementation("com.google.ar:core:1.41.0")
+    // 1.45 is the first release with Config.FlashMode, needed for the torch.
+    implementation("com.google.ar:core:1.45.0")
 
     // Jetpack Compose
     implementation(platform("androidx.compose:compose-bom:2023.10.01"))
