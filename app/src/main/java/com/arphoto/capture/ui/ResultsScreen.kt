@@ -105,23 +105,6 @@ fun ResultsScreen(
                 isHighlight = true
             )
             Spacer(modifier = Modifier.height(8.dp))
-
-            if (result.snapState == "rejected") {
-                ResultCard(
-                    title = "Snapping rejected",
-                    value = "using your taps (moved %.2f m)".format(result.snapDeltaM ?: 0.0)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-        }
-
-        val flags = result.flags
-        if (!flags.isNullOrEmpty()) {
-            ResultCard(
-                title = "Warnings",
-                value = flags.joinToString(", ")
-            )
-            Spacer(modifier = Modifier.height(8.dp))
         }
 
         Spacer(modifier = Modifier.height(12.dp))

@@ -85,11 +85,15 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     val torchOn: StateFlow<Boolean> = arCoreManager.torchOn
 
+    /** False when the active camera has no flash unit, so the chip is disabled. */
+    val flashAvailable: Boolean
+        get() = arCoreManager.flashAvailable
+
     /** Torch for low light; the message stays empty unless the device refuses. */
     fun toggleTorch() {
         val wanted = !arCoreManager.torchOn.value
         if (!arCoreManager.setTorch(wanted)) {
-            _tapMessage.value = "This device will not switch the light on while the camera is open"
+            showTapHint(TapHint.None, "This device will not switch the light on while the camera is open")
         }
     }
 
@@ -123,6 +127,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
 
         _isCapturing.value = !_isCapturing.value
+        // "Start Capture first" must not survive the capture actually starting.
+        clearTapHint(TapHint.Capture)
 
         if (!_isCapturing.value && capturedMetadata.isNotEmpty()) {
             // Stopped capturing - ready to upload
@@ -143,6 +149,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val frame = arCoreManager.update() ?: return
+
+        // Clear the hints whose blocking condition has just passed.
+        if (_previewFrame.value != null) clearTapHint(TapHint.Frame)
+        if (arCoreManager.trackingState.value == "TRACKING") clearTapHint(TapHint.Tracking)
 
         trackMeasurementPath(frame)
         maybeAnalyzeQuality(frame)
@@ -244,22 +254,17 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // walks the asset and double taps the ends of what is being measured.
         if (!_isCapturing.value) {
             Log.d(TAG, "tap ignored: capture not started")
-            _tapMessage.value = "Start Capture first, then double tap the point"
+            showTapHint(TapHint.Capture, "Start Capture first, then double tap the point")
             return
         }
         if (frame == null || viewWidth <= 0 || viewHeight <= 0) {
             Log.d(TAG, "tap rejected: no preview frame yet")
-            _tapMessage.value = "No camera frame yet - aim at the asset"
+            showTapHint(TapHint.Frame, "No camera frame yet - aim at the asset")
             return
         }
         if (arCoreManager.trackingState.value != "TRACKING") {
             Log.d(TAG, "tap rejected: tracking=${arCoreManager.trackingState.value}")
-            _tapMessage.value = "Hold still until tracking recovers"
-            return
-        }
-        if (!_quality.value.canTap) {
-            Log.d(TAG, "tap rejected: quality=${_quality.value.message}")
-            _tapMessage.value = _quality.value.message
+            showTapHint(TapHint.Tracking, "Hold still until tracking recovers")
             return
         }
 
@@ -289,7 +294,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         )
         if (hit == null) {
             Log.d(TAG, "tap rejected: no hit at image ($imageX, $imageY)")
-            _tapMessage.value = "No depth here - aim at the surface, not the edge silhouette"
+            showTapHint(TapHint.None, "No depth here - aim at the surface, not the edge silhouette")
             return
         }
 
@@ -298,12 +303,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (previous != null && previous.distanceTo(point) < MIN_TAP_SEPARATION_M) {
             val gap = previous.distanceTo(point)
             Log.d(TAG, "tap rejected: ${gap * 100} cm from the previous point")
-            _tapMessage.value = "That is the same point - move to the next end"
+            showTapHint(TapHint.None, "That is the same point - move to the next end")
             return
         }
 
         _taps.value = _taps.value + point
-        _tapMessage.value = ""
+        clearTapHint()
         if (_taps.value.size >= 2) {
             val summary = pathMonitor.close(_taps.value.first(), point)
             _pathSummary.value = summary
@@ -318,13 +323,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     fun undoLastTap() {
         _taps.value = _taps.value.dropLast(1)
-        _tapMessage.value = ""
+        clearTapHint()
         resetPath()
     }
 
     fun clearTaps() {
         _taps.value = emptyList()
-        _tapMessage.value = ""
+        clearTapHint()
         resetPath()
     }
 
@@ -449,26 +454,44 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Lighting and clarity, on the preview bitmap, at most twice a second. */
-    private fun maybeAnalyzeQuality(frame: Frame) {
+    private suspend fun maybeAnalyzeQuality(frame: Frame) {
         if (frame.timestamp - lastQualityAtNs < QUALITY_INTERVAL_NS) return
         lastQualityAtNs = frame.timestamp
 
         val bitmap = _previewFrame.value?.bitmap ?: return
         val depthValid = sampleDepthValidity(frame)
-        val (luma, width) = CaptureQuality.lumaFromBitmap(bitmap, step = 4)
-        if (width <= 0) return
-        val height = luma.size / width
-        if (height <= 0) return
-
-        val report = CaptureQuality.fromLuma(
-            luma = luma,
-            width = width,
-            height = height,
-            depthValidFraction = depthValid,
-            sharpnessBaseline = sharpnessBaseline
-        )
+        val baseline = sharpnessBaseline
+        // The luma pass touches ~100k samples; keep it off the main thread.
+        val report = withContext(Dispatchers.Default) {
+            val (luma, width) = CaptureQuality.lumaFromBitmap(bitmap, step = 4)
+            val height = if (width > 0) luma.size / width else 0
+            if (height <= 0) {
+                null
+            } else {
+                CaptureQuality.fromLuma(luma, width, height, depthValid, baseline)
+            }
+        } ?: return
         sharpnessBaseline = maxOf(sharpnessBaseline, report.sharpness)
         _quality.value = report
+    }
+
+    /**
+     * Why the last tap was refused, so the hint can clear as soon as the
+     * blocking state passes instead of sitting under a working preview.
+     */
+    private var tapHint = TapHint.None
+
+    private enum class TapHint { None, Capture, Frame, Tracking }
+
+    private fun showTapHint(hint: TapHint, text: String) {
+        tapHint = hint
+        _tapMessage.value = text
+    }
+
+    private fun clearTapHint(only: TapHint? = null) {
+        if (only != null && tapHint != only) return
+        tapHint = TapHint.None
+        _tapMessage.value = ""
     }
 
     private fun sampleDepthValidity(frame: Frame): Float {
@@ -549,6 +572,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val TAG = "TapMeasure"
+        // Keep in sync with measurement.taps.MIN_TAP_SEPARATION_M (backend).
         private const val MIN_TAP_SEPARATION_M = 0.05f
         private const val QUALITY_INTERVAL_NS = 500_000_000L
     }

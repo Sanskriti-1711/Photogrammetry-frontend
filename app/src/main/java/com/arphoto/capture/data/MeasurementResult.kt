@@ -52,14 +52,5 @@ data class MeasurementResult(
     val tapMode: String? = null,
 
     @SerializedName("tap_count")
-    val tapCount: Int? = null,
-
-    @SerializedName("snap_state")
-    val snapState: String? = null,
-
-    @SerializedName("snap_delta_m")
-    val snapDeltaM: Double? = null,
-
-    @SerializedName("flags")
-    val flags: List<String>? = null
+    val tapCount: Int? = null
 )

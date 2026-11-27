@@ -21,6 +21,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +51,8 @@ fun CaptureControls(
     busyOperation: String?,
     modifier: Modifier = Modifier
 ) {
+    var showTools by rememberSaveable { mutableStateOf(false) }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -121,18 +127,24 @@ fun CaptureControls(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    TextButton(onClick = onClassify, enabled = !isBusy) {
-                        Text("Classify")
-                    }
-                    TextButton(onClick = onReconstruct, enabled = !isBusy) {
-                        Text("Reconstruct")
-                    }
-                    TextButton(onClick = onPoseSanity, enabled = !isBusy) {
-                        Text("Pose check")
+                // Developer tools stay out of the field flow until asked for.
+                TextButton(onClick = { showTools = !showTools }) {
+                    Text(if (showTools) "Hide tools" else "More tools")
+                }
+                if (showTools) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        TextButton(onClick = onClassify, enabled = !isBusy) {
+                            Text("Classify")
+                        }
+                        TextButton(onClick = onReconstruct, enabled = !isBusy) {
+                            Text("Reconstruct")
+                        }
+                        TextButton(onClick = onPoseSanity, enabled = !isBusy) {
+                            Text("Pose check")
+                        }
                     }
                 }
             }

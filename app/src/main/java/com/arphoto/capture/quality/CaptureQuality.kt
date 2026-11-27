@@ -85,10 +85,10 @@ object CaptureQuality {
         val blocks = mutableListOf<String>()
         val warns = mutableListOf<String>()
 
-        when {
-            mean < DARK_BLOCK -> blocks += "Too dark to measure - move into shade or diffuse light"
-            mean > BRIGHT_BLOCK -> blocks += "Too much glare - tilt away from the light"
-        }
+        // Light is advice, not a gate: a tap is decided by the hit test, and a
+        // dark scene still taps fine even when the live depth map thins out.
+        if (mean < DARK_BLOCK) warns += "Dark scene - taps still work, depth will be weak"
+        if (mean > BRIGHT_BLOCK) blocks += "Too much glare - tilt away from the light"
         if (depthValidFraction >= 0f && depthValidFraction < DEPTH_BLOCK) {
             warns += "Depth is unreliable here - move closer or change the angle"
         }
@@ -162,22 +162,33 @@ object CaptureQuality {
         return valid.toFloat() / depthMm.size
     }
 
-    /** Luma of a preview bitmap, sampled every [step] pixels. */
+    /**
+     * Luma of a preview bitmap, sampled every [step] pixels.
+     *
+     * One `getPixels` call copies the frame into a local array; sampling that
+     * array is a few hundred thousand array reads instead of the same number
+     * of JNI crossings (the old `getPixel` loop ran at 2 Hz on the main thread).
+     */
     fun lumaFromBitmap(bitmap: Bitmap, step: Int = 2): Pair<FloatArray, Int> {
         val stride = max(1, min(step, min(bitmap.width, bitmap.height)))
         val sampledWidth = (bitmap.width + stride - 1) / stride
         val sampledHeight = (bitmap.height + stride - 1) / stride
-        val pixels = IntArray(sampledWidth * sampledHeight)
+        val rows = bitmap.width * bitmap.height
+        val pixels = IntArray(rows)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+
+        val luma = FloatArray(sampledWidth * sampledHeight)
         var index = 0
         for (y in 0 until bitmap.height step stride) {
+            val row = y * bitmap.width
             for (x in 0 until bitmap.width step stride) {
-                val pixel = bitmap.getPixel(x, y)
+                val pixel = pixels[row + x]
                 val red = (pixel shr 16) and 0xFF
                 val green = (pixel shr 8) and 0xFF
                 val blue = pixel and 0xFF
-                pixels[index++] = (0.299f * red + 0.587f * green + 0.114f * blue).toInt()
+                luma[index++] = 0.299f * red + 0.587f * green + 0.114f * blue
             }
         }
-        return FloatArray(index) { pixels[it].toFloat() } to sampledWidth
+        return luma to sampledWidth
     }
 }

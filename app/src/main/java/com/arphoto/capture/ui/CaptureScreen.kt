@@ -45,6 +45,7 @@ fun CaptureScreen(
     val arCoreError by viewModel.arCoreError.collectAsState()
     val arCoreAvailable by viewModel.arCoreAvailable.collectAsState()
     val torchOn by viewModel.torchOn.collectAsState()
+    val flashAvailable = viewModel.flashAvailable
 
     LaunchedEffect(Unit) {
         viewModel.initializeARCore()
@@ -139,6 +140,7 @@ fun CaptureScreen(
                 onCategorySelected = { viewModel.selectCategory(it) },
                 showCategories = !isCapturing,
                 torchOn = torchOn,
+                flashAvailable = flashAvailable,
                 onToggleTorch = { viewModel.toggleTorch() },
                 quality = quality
             )
@@ -210,6 +212,7 @@ private fun CaptureHeader(
     onCategorySelected: (AssetCategory) -> Unit,
     showCategories: Boolean,
     torchOn: Boolean,
+    flashAvailable: Boolean,
     onToggleTorch: () -> Unit,
     quality: QualityReport
 ) {
@@ -240,6 +243,7 @@ private fun CaptureHeader(
                 FilterChip(
                     selected = torchOn,
                     onClick = onToggleTorch,
+                    enabled = flashAvailable || torchOn,
                     label = { Text(if (torchOn) "Light on" else "Light off") },
                     shape = RoundedCornerShape(50)
                 )

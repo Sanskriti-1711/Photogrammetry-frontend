@@ -3,6 +3,7 @@ package com.arphoto.capture.quality
 import com.arphoto.capture.data.TapPoint
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -85,7 +86,12 @@ class PathMonitor {
             val dz = z - previous[2]
             if (hypot(dx, dz) > 0.01f) {
                 val heading = atan2(dx, dz)
-                previousHeading?.let { headingWander += abs(shortestAngle(heading - it)) }
+                previousHeading?.let {
+                    // Leaky integrator: a single course correction fades in a
+                    // couple of seconds, while zig-zagging keeps adding up.
+                    val decay = exp(-max(deltaSeconds, 0f) / HEADING_DECAY_S)
+                    headingWander = headingWander * decay + abs(shortestAngle(heading - it))
+                }
                 previousHeading = heading
             }
 
@@ -176,6 +182,7 @@ class PathMonitor {
     companion object {
         const val MAX_WALK_SPEED = 0.5f
         const val MAX_HEADING_WANDER = 1.2f
+        const val HEADING_DECAY_S = 2.0f
         const val MAX_PATH_RATIO = 1.30f
         const val MIN_LATERAL_M = 0.5f
         const val MIN_UNCERTAINTY_M = 0.03f

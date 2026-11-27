@@ -15,7 +15,12 @@ object TapProjection {
 
     /**
      * Rotation applied by CaptureViewModel.normalizePreviewOrientation().
-     * If markers appear mirrored on a device, this is 270 for that sensor.
+     *
+     * The activity is locked to portrait in AndroidManifest.xml, so the display
+     * never rotates and this is a constant: a landscape camera image turned 90
+     * degrees into portrait. It assumes a sensor oriented 90 degrees, which is
+     * what every phone ARCore supports reports. Remove the portrait lock and
+     * this has to become the measured display rotation instead.
      */
     const val PREVIEW_ROTATION_DEGREES = 90
 

@@ -15,10 +15,11 @@ class QualityGuardTest {
         FloatArray(width * height) { value }
 
     @Test
-    fun darkViewIsBlocked() {
+    fun darkViewWarnsButStillAllowsATap() {
         val report = CaptureQuality.fromLuma(flat(6f), 40, 40)
-        assertEquals(QualityLevel.BLOCK, report.level)
-        assertTrue(report.message.contains("Too dark"))
+        assertEquals(QualityLevel.WARN, report.level)
+        assertTrue(report.message.contains("Dark scene"))
+        assertTrue(report.canTap)
     }
 
     @Test
@@ -65,7 +66,7 @@ class QualityGuardTest {
     @Test
     fun darkPitStillAllowsATap() {
         val report = CaptureQuality.fromLuma(flat(6f), 40, 40, depthValidFraction = 0.05f)
-        assertEquals(QualityLevel.BLOCK, report.level)
+        assertEquals(QualityLevel.WARN, report.level)
         assertTrue(report.canTap)
     }
 

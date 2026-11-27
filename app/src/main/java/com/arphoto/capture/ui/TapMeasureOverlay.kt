@@ -8,6 +8,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +42,20 @@ fun TapMeasureOverlay(
     val labelStyle = TextStyle(color = Color.White, fontSize = 13.sp)
     val valueStyle = TextStyle(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
 
-    Canvas(modifier = modifier.fillMaxSize()) {
+    // The Canvas draws nothing readable to a screen reader, so the state is
+    // exposed as one description instead.
+    val description = if (taps.size == 2) {
+        "Measurement overlay: ${taps.size} points, " +
+            "%.2f metres straight line".format(taps[0].distanceTo(taps[1]))
+    } else {
+        "Measurement overlay: ${taps.size} point${if (taps.size == 1) "" else "s"}"
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .semantics { contentDescription = description }
+    ) {
         fun toScreen(point: TapPoint): Offset? {
             val norm = TapProjection.projectToImageNorm(
                 x = point.x,
