@@ -43,5 +43,23 @@ data class MeasurementResult(
     val roiMatchScore: Double? = null,
 
     @SerializedName("detection_preview_jpeg_base64")
-    val detectionPreviewJpegBase64: String? = null
+    val detectionPreviewJpegBase64: String? = null,
+
+    @SerializedName("measured_by")
+    val measuredBy: String? = null,
+
+    @SerializedName("tap_mode")
+    val tapMode: String? = null,
+
+    @SerializedName("tap_count")
+    val tapCount: Int? = null,
+
+    @SerializedName("snap_state")
+    val snapState: String? = null,
+
+    @SerializedName("snap_delta_m")
+    val snapDeltaM: Double? = null,
+
+    @SerializedName("flags")
+    val flags: List<String>? = null
 )

@@ -98,11 +98,44 @@ fun ResultsScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
+        if (result.measuredBy == "taps") {
+            ResultCard(
+                title = "Measured from ${result.tapCount ?: 0} taps",
+                value = (result.tapMode ?: "").uppercase(),
+                isHighlight = true
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (result.snapState == "rejected") {
+                ResultCard(
+                    title = "Snapping rejected",
+                    value = "using your taps (moved %.2f m)".format(result.snapDeltaM ?: 0.0)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        val flags = result.flags
+        if (!flags.isNullOrEmpty()) {
+            ResultCard(
+                title = "Warnings",
+                value = flags.joinToString(", ")
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         // Measurements based on category
         when (result.category.lowercase()) {
             "trench" -> {
+                if (result.lengthM != null) {
+                    ResultCard(
+                        title = "Length",
+                        value = "%.2f m".format(result.lengthM)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 ResultCard(
                     title = "Depth",
                     value = "${result.depthM?.let { "%.2f m".format(it) } ?: "N/A"}"

@@ -22,13 +22,19 @@ class UploadManager {
     suspend fun uploadCapture(
         rgbFiles: List<File>,
         depthFiles: List<File>,
-        metadata: CaptureMetadata
+        metadata: CaptureMetadata,
+        taps: String? = null,
+        tapMode: String? = null
     ): Result<MeasurementResult> {
         return try {
             val aligned = alignRgbdPayload(rgbFiles, depthFiles, metadata)
             validateRgbdPayload(aligned.rgbFiles, aligned.depthFiles, aligned.metadata)
             val fileParts = buildRgbdFileParts(aligned.rgbFiles, aligned.depthFiles)
             val formFields = buildMetadataFormFields(aligned.metadata, includeCategory = true)
+            if (taps != null && tapMode != null) {
+                formFields["taps"] = taps.toRequestBody("text/plain".toMediaType())
+                formFields["tap_mode"] = tapMode.toRequestBody("text/plain".toMediaType())
+            }
             toResult(api.uploadCapture(files = fileParts, formFields = formFields), "Upload")
         } catch (e: Exception) {
             Result.failure(e)

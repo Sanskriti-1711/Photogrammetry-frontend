@@ -17,6 +17,7 @@ import com.arphoto.capture.data.MeasurementResult
 import com.arphoto.capture.data.PreviewFrame
 import com.arphoto.capture.data.TapPoint
 import com.arphoto.capture.measurement.TapProjection
+import com.arphoto.capture.measurement.TapRoles
 import com.arphoto.capture.quality.CaptureQuality
 import com.arphoto.capture.quality.PathMonitor
 import com.arphoto.capture.quality.PathSummary
@@ -324,7 +325,22 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
             val (rgbFiles, depthFiles, metadata) = getCaptureData()
 
-            val result = uploadManager.uploadCapture(rgbFiles, depthFiles, metadata)
+            // Only send taps that describe a measurement the backend knows how
+            // to interpret; a count that matches nothing is left out entirely.
+            val taps = _taps.value
+            val tapMode = TapRoles.tapModeFor(_selectedCategory.value, taps.size)
+            val tapsJson = if (tapMode != null) TapRoles.toJson(taps) else null
+            if (tapMode == null && taps.isNotEmpty()) {
+                Log.d(TAG, "upload: ${taps.size} taps match no mode for ${_selectedCategory.value}")
+            }
+
+            val result = uploadManager.uploadCapture(
+                rgbFiles,
+                depthFiles,
+                metadata,
+                tapsJson,
+                tapMode
+            )
 
             result.fold(
                 onSuccess = { measurementResult ->
