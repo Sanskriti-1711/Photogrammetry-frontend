@@ -329,10 +329,18 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             _pathSummary.value = summary
             _pathWarning.value = summary.warnings.firstOrNull() ?: ""
         }
+        // How far apart the taps really are: a rim tapped by eye on a small
+        // object spreads much wider than the object, and the measurement is
+        // built from the taps alone, so make that visible in the log.
+        val spread = _taps.value.indices.maxOfOrNull { first ->
+            (first + 1 until _taps.value.size).maxOfOrNull { second ->
+                _taps.value[first].distanceTo(_taps.value[second])
+            } ?: 0f
+        } ?: 0f
         Log.d(
             TAG,
             "tap ${point.label} world=(${point.x}, ${point.y}, ${point.z}) " +
-                "type=${point.hitType} screen=($screenX, $screenY)"
+                "type=${point.hitType} screen=($screenX, $screenY) spread=${spread}m"
         )
     }
 

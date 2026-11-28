@@ -274,6 +274,9 @@ class ARCoreManager(private val context: Context) {
                 return null
             }
 
+            Log.d(TAG, "depth sample: ${depth.width}x${depth.height} map -> ${metres}m " +
+                "at image (${imageX.toInt()}, ${imageY.toInt()}) of ${imageWidth}x$imageHeight")
+
             val intrinsics = frame.camera.imageIntrinsics
             val fx = intrinsics.focalLength[0]
             val fy = intrinsics.focalLength[1]
@@ -282,14 +285,19 @@ class ARCoreManager(private val context: Context) {
             if (fx <= 0f || fy <= 0f || imageWidth <= 0 || imageHeight <= 0) return null
 
             // Camera looks down -Z with +Y up; the image has y growing down.
+            // The depth map stores the distance from the image plane (a Z depth),
+            // not the distance along the ray: scaling the ray unit by the depth
+            // keeps the tapped pixel's direction, and the ray length is then the
+            // real distance to that point. Scaling so that the ray *length*
+            // equals the depth pulled every off-centre point towards the camera
+            // and shrank what the operator measured.
             val rayX = (imageX - cx) / fx
             val rayY = -(imageY - cy) / fy
             val rayZ = -1f
             val rayLength = sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ)
-            val scale = metres / rayLength
-            val offsetX = rayX * scale
-            val offsetY = rayY * scale
-            val offsetZ = rayZ * scale
+            val offsetX = rayX * metres
+            val offsetY = rayY * metres
+            val offsetZ = rayZ * metres
 
             val pose = FloatArray(16)
             frame.camera.pose.toMatrix(pose, 0)
@@ -299,7 +307,7 @@ class ARCoreManager(private val context: Context) {
                 y = pose[13] + pose[1] * offsetX + pose[5] * offsetY + pose[9] * offsetZ,
                 z = pose[14] + pose[2] * offsetX + pose[6] * offsetY + pose[10] * offsetZ,
                 type = "DEPTH_SAMPLE",
-                distance = metres
+                distance = metres * rayLength
             )
         } catch (e: Exception) {
             Log.d(TAG, "depth sample failed: ${e.message}")
