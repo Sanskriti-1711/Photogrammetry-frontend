@@ -119,27 +119,39 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleCapture() {
-        if (!_isCapturing.value && !arCoreManager.isArCoreAvailable.value) {
+        if (_isCapturing.value) {
+            stopCapture()
+        } else {
+            startCapture()
+        }
+    }
+
+    /** Opens a capture session. False when ARCore cannot record on this device. */
+    private fun startCapture(): Boolean {
+        if (!arCoreManager.isArCoreAvailable.value) {
             _uiState.value = CaptureUiState.Error(
                 "ARCore not detected. Standard camera preview is available, but AR capture is disabled."
             )
-            return
+            return false
         }
 
-        _isCapturing.value = !_isCapturing.value
         // "Start Capture first" must not survive the capture actually starting.
         clearTapHint(TapHint.Capture)
+        clearCaptureData()
+        _isCapturing.value = true
+        _uiState.value = CaptureUiState.Capturing
+        return true
+    }
 
-        if (!_isCapturing.value && capturedMetadata.isNotEmpty()) {
+    private fun stopCapture() {
+        _isCapturing.value = false
+        clearTapHint(TapHint.Capture)
+        if (capturedMetadata.isNotEmpty()) {
             // Stopped capturing - ready to upload
             _uiState.value = CaptureUiState.ReadyToUpload(
                 frameCount = _frameCount.value,
                 category = _selectedCategory.value
             )
-        } else if (_isCapturing.value) {
-            // Started capturing - clear previous data
-            clearCaptureData()
-            _uiState.value = CaptureUiState.Capturing
         }
     }
 
@@ -250,17 +262,18 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 "bitmap=${frame?.bitmap?.width}x${frame?.bitmap?.height} " +
                 "tracking=${arCoreManager.trackingState.value} quality=${_quality.value.level}"
         )
-        // Points belong to a capture session: the operator starts the capture,
-        // walks the asset and double taps the ends of what is being measured.
-        if (!_isCapturing.value) {
-            Log.d(TAG, "tap ignored: capture not started")
-            showTapHint(TapHint.Capture, "Start Capture first, then double tap the point")
-            return
-        }
         if (frame == null || viewWidth <= 0 || viewHeight <= 0) {
             Log.d(TAG, "tap rejected: no preview frame yet")
             showTapHint(TapHint.Frame, "No camera frame yet - aim at the asset")
             return
+        }
+        // A point belongs to a capture session, and the double tap is the
+        // operator's start: the session opens with the first point instead of
+        // swallowing the gesture. `frame` was read above, so clearing the
+        // preview inside startCapture() cannot lose the frame being tapped.
+        if (!_isCapturing.value) {
+            Log.d(TAG, "tap started the capture")
+            if (!startCapture()) return
         }
         if (arCoreManager.trackingState.value != "TRACKING") {
             Log.d(TAG, "tap rejected: tracking=${arCoreManager.trackingState.value}")
@@ -294,7 +307,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         )
         if (hit == null) {
             Log.d(TAG, "tap rejected: no hit at image ($imageX, $imageY)")
-            showTapHint(TapHint.None, "No depth here - aim at the surface, not the edge silhouette")
+            // Depth from motion needs movement; a still phone over a plain
+            // surface is the usual reason a tap finds nothing.
+            showTapHint(TapHint.None, "No depth at that point - move the phone slightly, then tap again")
             return
         }
 

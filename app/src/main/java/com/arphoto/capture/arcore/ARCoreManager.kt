@@ -15,9 +15,9 @@ import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.arphoto.capture.data.FrameMetadata
 import com.arphoto.capture.data.TapHit
+import java.util.EnumSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import java.util.EnumSet
 import kotlin.math.sqrt
 
 class ARCoreManager(private val context: Context) {
@@ -107,24 +107,33 @@ class ARCoreManager(private val context: Context) {
 
     private fun chooseLargestCameraConfig(session: Session) {
         try {
-            val filter = CameraConfigFilter(session).setTargetFps(
-                EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
+            // CameraConfigFilter leaves the depth sensor out unless it is asked
+            // for. A depth-sensor config measures a still scene, which is how an
+            // operator stands over a pit; without it ARCore falls back to depth
+            // from motion, and a still phone gets no depth at all, so every tap
+            // on a plain surface is refused. Keep ARCore's default when the
+            // device exposes no depth-sensor config.
+            val filter = CameraConfigFilter(session).setDepthSensorUsage(
+                EnumSet.of(CameraConfig.DepthSensorUsage.REQUIRE_AND_USE)
             )
             val configs = session.getSupportedCameraConfigs(filter)
-            if (configs.isEmpty()) return
-
-            val withDepth = configs.filter {
-                it.depthSensorUsage == CameraConfig.DepthSensorUsage.REQUIRE_AND_USE
+            if (configs.isEmpty()) {
+                Log.d(TAG, "camera config: no depth-sensor option, keeping the default")
+                return
             }
-            val candidates = withDepth.ifEmpty { configs }
-            val best = candidates.maxByOrNull { it.imageSize.width * it.imageSize.height } ?: return
+
+            val best = configs
+                .filter { it.fpsRange.upper == 30 }
+                .ifEmpty { configs }
+                .maxByOrNull { it.imageSize.width * it.imageSize.height }
+                ?: return
 
             session.cameraConfig = best
             Log.d(
                 TAG,
                 "camera config: image=${best.imageSize.width}x${best.imageSize.height} " +
                     "texture=${best.textureSize.width}x${best.textureSize.height} " +
-                    "depth=${best.depthSensorUsage} (of ${configs.size} options)"
+                    "depth=${best.depthSensorUsage} fps=${best.fpsRange} (of ${configs.size} options)"
             )
         } catch (e: Exception) {
             Log.d(TAG, "camera config selection failed: ${e.message}")
@@ -254,7 +263,8 @@ class ARCoreManager(private val context: Context) {
         val depth = try {
             frame.acquireDepthImage16Bits()
         } catch (e: Exception) {
-            Log.d(TAG, "depth sample: no depth image (${e.message})")
+            // NotYetAvailableException carries no message; say what it means.
+            Log.d(TAG, "depth sample: no depth image (${e::class.simpleName}: ${e.message})")
             return null
         }
         return try {

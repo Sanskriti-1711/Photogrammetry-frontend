@@ -19,6 +19,7 @@ import com.arphoto.capture.data.PreviewFrame
 import com.arphoto.capture.data.TapPoint
 import com.arphoto.capture.measurement.TapProjection
 import com.arphoto.capture.quality.PathSummary
+import kotlin.math.hypot
 
 private val MarkerColor = Color(0xFF4CD964)
 
@@ -44,6 +45,16 @@ fun TapMeasureOverlay(
 
     // The Canvas draws nothing readable to a screen reader, so the state is
     // exposed as one description instead.
+    // World coordinates are metres, so the camera-to-point length is how far
+    // the tapped surface is. A tap that lands behind what is being measured
+    // (glass, a lit rim, the far side of a hole) reads visibly too far.
+    fun cameraDistance(point: TapPoint): Float {
+        val dx = point.x - previewFrame.pose[12]
+        val dy = point.y - previewFrame.pose[13]
+        val dz = point.z - previewFrame.pose[14]
+        return hypot(hypot(dx, dy), dz)
+    }
+
     val description = if (taps.size == 2) {
         "Measurement overlay: ${taps.size} points, " +
             "%.2f metres straight line".format(taps[0].distanceTo(taps[1]))
@@ -114,7 +125,8 @@ fun TapMeasureOverlay(
             drawCircle(color = MarkerColor, radius = 10f, center = point)
             drawCircle(color = Color.White, radius = 10f, center = point, style = Stroke(width = 2f))
 
-            val layout = textMeasurer.measure(taps[index].label, labelStyle)
+            val label = "%s  %.2f m".format(taps[index].label, cameraDistance(taps[index]))
+            val layout = textMeasurer.measure(label, labelStyle)
             drawText(
                 layout,
                 topLeft = Offset(point.x + 14f, point.y - layout.size.height / 2f)
