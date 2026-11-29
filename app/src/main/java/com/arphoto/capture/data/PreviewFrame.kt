@@ -15,5 +15,7 @@ data class PreviewFrame(
     val intrinsics: FloatArray,
     val imageWidth: Int,
     val imageHeight: Int,
+    /** Depth captured with this frame, or null when ARCore had none ready. */
+    val depth: DepthSnapshot?,
     val timestamp: Long
 )

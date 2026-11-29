@@ -159,6 +159,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (!arCoreManager.isArCoreAvailable.value) {
             return
         }
+        // A paused ARCore session throws on every update, which would leave an
+        // error banner on screen after a trip to another app.
+        if (!inForeground) return
 
         val frame = arCoreManager.update() ?: return
 
@@ -179,12 +182,20 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             previewImage.close()
             val bitmap = normalizePreviewOrientation(preview)
             if (bitmap != null) {
+                // Keep the depth of this very frame: reading it again when the
+                // finger lifts fails once ARCore has moved on.
+                val depth = arCoreManager.depthSnapshot(frame)
+                if (previewDepthAvailable != (depth != null)) {
+                    previewDepthAvailable = depth != null
+                    Log.d(TAG, "preview depth available=$previewDepthAvailable")
+                }
                 _previewFrame.value = PreviewFrame(
                     bitmap = bitmap,
                     pose = cameraPose(frame),
                     intrinsics = imageIntrinsics(frame),
                     imageWidth = imageWidth,
                     imageHeight = imageHeight,
+                    depth = depth,
                     timestamp = frame.timestamp
                 )
             }
@@ -207,6 +218,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 intrinsics = capturedFrame.metadata.intrinsics,
                 imageWidth = rgbWidth,
                 imageHeight = rgbHeight,
+                depth = capturedFrame.depthImage?.let {
+                    arCoreManager.depthSnapshot(it, capturedFrame.metadata.pose, capturedFrame.metadata.intrinsics)
+                },
                 timestamp = capturedFrame.metadata.timestamp
             )
         }
@@ -246,6 +260,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _frameCount.value = frameNum + 1
     }
 
+    /** Whether the frame on screen carried a depth map, logged when it changes. */
+    private var previewDepthAvailable: Boolean? = null
+
+    /** False while the activity is behind another app and the session is paused. */
+    @Volatile private var inForeground = true
+
     /**
      * Place a tap at a screen position inside the preview box.
      *
@@ -267,13 +287,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             showTapHint(TapHint.Frame, "No camera frame yet - aim at the asset")
             return
         }
-        // A point belongs to a capture session, and the double tap is the
-        // operator's start: the session opens with the first point instead of
-        // swallowing the gesture. `frame` was read above, so clearing the
-        // preview inside startCapture() cannot lose the frame being tapped.
+        // The operator owns the session: it records only between Start Capture
+        // and Stop Capture, so a stray double tap can neither start a recording
+        // nor restart one that was just stopped.
         if (!_isCapturing.value) {
-            Log.d(TAG, "tap started the capture")
-            if (!startCapture()) return
+            Log.d(TAG, "tap rejected: capture is not running")
+            showTapHint(TapHint.Capture, "Press Start Capture, then double tap each point")
+            return
         }
         if (arCoreManager.trackingState.value != "TRACKING") {
             Log.d(TAG, "tap rejected: tracking=${arCoreManager.trackingState.value}")
@@ -303,7 +323,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             imageX = imageX,
             imageY = imageY,
             imageWidth = frame.imageWidth,
-            imageHeight = frame.imageHeight
+            imageHeight = frame.imageHeight,
+            snapshot = frame.depth
         )
         if (hit == null) {
             Log.d(TAG, "tap rejected: no hit at image ($imageX, $imageY)")
@@ -577,10 +598,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onPause() {
+        inForeground = false
         arCoreManager.pause()
     }
 
     fun onResume() {
+        inForeground = true
         try {
             arCoreManager.resume()
         } catch (e: Exception) {

@@ -13,6 +13,7 @@ import com.google.ar.core.exceptions.UnavailableApkTooOldException
 import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
 import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
+import com.arphoto.capture.data.DepthSnapshot
 import com.arphoto.capture.data.FrameMetadata
 import com.arphoto.capture.data.TapHit
 import java.util.EnumSet
@@ -164,7 +165,13 @@ class ARCoreManager(private val context: Context) {
      * Hit-test a pixel of the camera image currently on screen.
      * Returns null when there is no frame, tracking has dropped, or nothing was hit.
      */
-    fun hitTest(imageX: Float, imageY: Float, imageWidth: Int, imageHeight: Int): TapHit? {
+    fun hitTest(
+        imageX: Float,
+        imageY: Float,
+        imageWidth: Int,
+        imageHeight: Int,
+        snapshot: DepthSnapshot? = null
+    ): TapHit? {
         val frame = lastFrame
         if (frame == null) {
             Log.d(TAG, "hitTest: no frame to test against")
@@ -210,6 +217,18 @@ class ARCoreManager(private val context: Context) {
             }
         }
 
+        // The depth captured with the very bitmap on screen. By the time a finger
+        // lifts, the frame that was current when the preview was drawn is gone.
+        if (snapshot != null) {
+            val tapped = hitFromSnapshot(snapshot, imageX, imageY, imageWidth, imageHeight)
+            if (tapped != null) {
+                Log.d(TAG, "hitTest: preview depth at (${imageX.toInt()}, ${imageY.toInt()}) " +
+                    "-> world=(${tapped.x}, ${tapped.y}, ${tapped.z}) distance=${tapped.distance}")
+                return tapped
+            }
+            Log.d(TAG, "hitTest: preview depth has no value at (${imageX.toInt()}, ${imageY.toInt()})")
+        }
+
         // No plane and no depth point: a plain wall, a trench wall or a surface
         // ARCore has not tracked yet. Read the depth map at the tapped pixel and
         // unproject it, which is the point the operator is actually pointing at.
@@ -248,11 +267,149 @@ class ARCoreManager(private val context: Context) {
     }
 
     /**
-     * Read the depth map under a tapped image pixel and unproject it to a world
+     * Copy the depth map of this frame, so a tap can sample it after the frame
+     * itself is gone. Returns null when ARCore has no depth for this frame yet.
+     */
+    fun depthSnapshot(frame: Frame): DepthSnapshot? {
+        val depth = try {
+            frame.acquireDepthImage16Bits()
+        } catch (e: Exception) {
+            Log.d(TAG, "depth snapshot: none for this frame (${e::class.simpleName})")
+            return null
+        }
+        return try {
+            val intrinsics = frame.camera.imageIntrinsics
+            snapshotOf(
+                image = depth,
+                pose = FloatArray(16).also { frame.camera.pose.toMatrix(it, 0) },
+                intrinsics = floatArrayOf(
+                    intrinsics.focalLength[0],
+                    intrinsics.focalLength[1],
+                    intrinsics.principalPoint[0],
+                    intrinsics.principalPoint[1]
+                )
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "depth snapshot failed: ${e.message}")
+            null
+        } finally {
+            depth.close()
+        }
+    }
+
+    /** Copy a depth image already in hand; the caller keeps ownership of it. */
+    fun depthSnapshot(image: Image, pose: FloatArray, intrinsics: FloatArray): DepthSnapshot? =
+        try {
+            snapshotOf(image, pose, intrinsics)
+        } catch (e: Exception) {
+            Log.d(TAG, "depth snapshot failed: ${e.message}")
+            null
+        }
+
+    private fun snapshotOf(image: Image, pose: FloatArray, intrinsics: FloatArray): DepthSnapshot? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val pixelStride = maxOf(plane.pixelStride, 2)
+        val rowStride = plane.rowStride
+        val millimetres = ShortArray(image.width * image.height)
+        for (y in 0 until image.height) {
+            for (x in 0 until image.width) {
+                val offset = y * rowStride + x * pixelStride
+                if (offset < 0 || offset + 1 >= buffer.limit()) continue
+                millimetres[y * image.width + x] =
+                    (((buffer.get(offset).toInt() and 0xFF) or
+                        ((buffer.get(offset + 1).toInt() and 0xFF) shl 8)) and 0xFFFF).toShort()
+            }
+        }
+        return DepthSnapshot(
+            millimetres = millimetres,
+            width = image.width,
+            height = image.height,
+            pose = pose,
+            intrinsics = intrinsics
+        )
+    }
+
+    /**
+     * Sample a depth map under a tapped image pixel and unproject it to a world
      * point. The depth image is aligned with the camera image, so only a
      * normalised mapping is needed when the two differ in resolution. A 3x3
      * median rejects the single bad pixel a silhouette edge produces.
      */
+    private fun hitFromSnapshot(
+        snapshot: DepthSnapshot,
+        imageX: Float,
+        imageY: Float,
+        imageWidth: Int,
+        imageHeight: Int
+    ): TapHit? {
+        if (imageWidth <= 0 || imageHeight <= 0) return null
+        val px = ((imageX / imageWidth) * snapshot.width).toInt().coerceIn(0, snapshot.width - 1)
+        val py = ((imageY / imageHeight) * snapshot.height).toInt().coerceIn(0, snapshot.height - 1)
+
+        val samples = ArrayList<Float>(9)
+        for (dy in -1..1) {
+            val y = py + dy
+            if (y < 0 || y >= snapshot.height) continue
+            for (dx in -1..1) {
+                val x = px + dx
+                if (x < 0 || x >= snapshot.width) continue
+                val metres = (snapshot.millimetres[y * snapshot.width + x].toInt() and 0xFFFF) / 1000f
+                if (metres > 0.1f && metres < 10f) samples.add(metres)
+            }
+        }
+        val valid = snapshot.millimetres
+            .map { (it.toInt() and 0xFFFF) / 1000f }
+            .filter { it > 0.1f && it < 10f }
+            .sorted()
+        if (valid.isNotEmpty()) {
+            Log.d(TAG, "depth map ${snapshot.width}x${snapshot.height}: valid=${valid.size}/${snapshot.millimetres.size} " +
+                "min=${valid.first()} p50=${valid[valid.size / 2]} max=${valid.last()}")
+        }
+        Log.d(TAG, "depth sample: map ${snapshot.width}x${snapshot.height} at (${px}, ${py}) " +
+            "of ${imageWidth}x${imageHeight} -> ${samples.joinToString(",")} m")
+        if (samples.size < 5) return null
+        samples.sort()
+        return unproject(snapshot, imageX, imageY, samples[samples.size / 2])
+    }
+
+    private fun unproject(
+        snapshot: DepthSnapshot,
+        imageX: Float,
+        imageY: Float,
+        metres: Float
+    ): TapHit? {
+        val fx = snapshot.intrinsics[0]
+        val fy = snapshot.intrinsics[1]
+        val cx = snapshot.intrinsics[2]
+        val cy = snapshot.intrinsics[3]
+        if (fx <= 0f || fy <= 0f) return null
+
+        // Camera looks down -Z with +Y up; the image has y growing down. The
+        // depth map stores the distance from the image plane (a Z depth), not
+        // the distance along the ray: scaling the ray unit by the depth keeps
+        // the tapped pixel's direction, and the ray length is then the real
+        // distance to that point.
+        val rayX = (imageX - cx) / fx
+        val rayY = -(imageY - cy) / fy
+        val rayZ = -1f
+        val rayLength = sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ)
+        val offsetX = rayX * metres
+        val offsetY = rayY * metres
+        val offsetZ = rayZ * metres
+
+        val pose = snapshot.pose
+        // Column-major: columns 0..2 are the camera axes in world space.
+        return TapHit(
+            x = pose[12] + pose[0] * offsetX + pose[4] * offsetY + pose[8] * offsetZ,
+            y = pose[13] + pose[1] * offsetX + pose[5] * offsetY + pose[9] * offsetZ,
+            z = pose[14] + pose[2] * offsetX + pose[6] * offsetY + pose[10] * offsetZ,
+            type = "DEPTH_SAMPLE",
+            distance = metres * rayLength
+        )
+    }
+
+    /** Last resort: the depth of the newest frame, when none was kept for the preview. */
     private fun depthSampleAt(
         frame: Frame,
         imageX: Float,
@@ -260,95 +417,18 @@ class ARCoreManager(private val context: Context) {
         imageWidth: Int,
         imageHeight: Int
     ): TapHit? {
-        val depth = try {
-            frame.acquireDepthImage16Bits()
-        } catch (e: Exception) {
-            // NotYetAvailableException carries no message; say what it means.
-            Log.d(TAG, "depth sample: no depth image (${e::class.simpleName}: ${e.message})")
+        val snapshot = depthSnapshot(frame) ?: run {
+            Log.d(TAG, "depth sample: no depth image for this frame")
             return null
         }
-        return try {
-            val metres = medianDepthMetres(depth, imageX, imageY, imageWidth, imageHeight)
-            if (metres == null) {
-                Log.d(TAG, "depth sample: no usable depth at (${imageX.toInt()}, ${imageY.toInt()})")
-                return null
-            }
-
-            Log.d(TAG, "depth sample: ${depth.width}x${depth.height} map -> ${metres}m " +
-                "at image (${imageX.toInt()}, ${imageY.toInt()}) of ${imageWidth}x$imageHeight")
-
-            val intrinsics = frame.camera.imageIntrinsics
-            val fx = intrinsics.focalLength[0]
-            val fy = intrinsics.focalLength[1]
-            val cx = intrinsics.principalPoint[0]
-            val cy = intrinsics.principalPoint[1]
-            if (fx <= 0f || fy <= 0f || imageWidth <= 0 || imageHeight <= 0) return null
-
-            // Camera looks down -Z with +Y up; the image has y growing down.
-            // The depth map stores the distance from the image plane (a Z depth),
-            // not the distance along the ray: scaling the ray unit by the depth
-            // keeps the tapped pixel's direction, and the ray length is then the
-            // real distance to that point. Scaling so that the ray *length*
-            // equals the depth pulled every off-centre point towards the camera
-            // and shrank what the operator measured.
-            val rayX = (imageX - cx) / fx
-            val rayY = -(imageY - cy) / fy
-            val rayZ = -1f
-            val rayLength = sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ)
-            val offsetX = rayX * metres
-            val offsetY = rayY * metres
-            val offsetZ = rayZ * metres
-
-            val pose = FloatArray(16)
-            frame.camera.pose.toMatrix(pose, 0)
-            // Column-major: columns 0..2 are the camera axes in world space.
-            TapHit(
-                x = pose[12] + pose[0] * offsetX + pose[4] * offsetY + pose[8] * offsetZ,
-                y = pose[13] + pose[1] * offsetX + pose[5] * offsetY + pose[9] * offsetZ,
-                z = pose[14] + pose[2] * offsetX + pose[6] * offsetY + pose[10] * offsetZ,
-                type = "DEPTH_SAMPLE",
-                distance = metres * rayLength
-            )
-        } catch (e: Exception) {
-            Log.d(TAG, "depth sample failed: ${e.message}")
-            null
-        } finally {
-            depth.close()
+        val hit = hitFromSnapshot(snapshot, imageX, imageY, imageWidth, imageHeight)
+        if (hit == null) {
+            Log.d(TAG, "depth sample: ${snapshot.width}x${snapshot.height} map has no depth at " +
+                "(${imageX.toInt()}, ${imageY.toInt()}) of ${imageWidth}x$imageHeight")
+        } else {
+            Log.d(TAG, "depth sample: ${snapshot.width}x${snapshot.height} map -> distance=${hit.distance}")
         }
-    }
-
-    private fun medianDepthMetres(
-        depth: Image,
-        imageX: Float,
-        imageY: Float,
-        imageWidth: Int,
-        imageHeight: Int
-    ): Float? {
-        val plane = depth.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer
-        val pixelStride = maxOf(plane.pixelStride, 2)
-        val rowStride = plane.rowStride
-        val px = ((imageX / imageWidth) * depth.width).toInt().coerceIn(0, depth.width - 1)
-        val py = ((imageY / imageHeight) * depth.height).toInt().coerceIn(0, depth.height - 1)
-
-        val samples = ArrayList<Float>(9)
-        for (dy in -1..1) {
-            val y = py + dy
-            if (y < 0 || y >= depth.height) continue
-            for (dx in -1..1) {
-                val x = px + dx
-                if (x < 0 || x >= depth.width) continue
-                val offset = y * rowStride + x * pixelStride
-                if (offset < 0 || offset + 1 >= buffer.limit()) continue
-                val millimetres = (buffer.get(offset).toInt() and 0xFF) or
-                    ((buffer.get(offset + 1).toInt() and 0xFF) shl 8)
-                val metres = millimetres / 1000f
-                if (metres > 0.1f && metres < 10f) samples.add(metres)
-            }
-        }
-        if (samples.size < 5) return null
-        samples.sort()
-        return samples[samples.size / 2]
+        return hit
     }
 
     fun captureFrame(frame: Frame): CapturedFrame? {
