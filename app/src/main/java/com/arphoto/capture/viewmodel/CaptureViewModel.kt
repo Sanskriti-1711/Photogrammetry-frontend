@@ -334,6 +334,17 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        // ARCore's depth estimate reaches about five metres. A reading past that
+        // is a surface behind the asset - seen through glass, or past an edge -
+        // not the point the operator aimed at. Refusing it here keeps one wild
+        // point from spoiling a capture the backend rejects as a whole.
+        if (hit.distance > MAX_TAP_DEPTH_M) {
+            val metres = (hit.distance * 10f).toInt() / 10f
+            Log.d(TAG, "tap rejected: point is ${hit.distance} m away (type=${hit.type})")
+            showTapHint(TapHint.None, "That point read $metres m away - tap the surface itself")
+            return
+        }
+
         val point = TapPoint(_taps.value.size, hit.x, hit.y, hit.z, hit.type)
         val previous = _taps.value.lastOrNull()
         if (previous != null && previous.distanceTo(point) < MIN_TAP_SEPARATION_M) {
@@ -620,6 +631,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         private const val TAG = "TapMeasure"
         // Keep in sync with measurement.taps.MIN_TAP_SEPARATION_M (backend).
         private const val MIN_TAP_SEPARATION_M = 0.05f
+        // Beyond this the depth reading is a background surface, not the asset.
+        private const val MAX_TAP_DEPTH_M = 5.0f
         private const val QUALITY_INTERVAL_NS = 500_000_000L
     }
 }
