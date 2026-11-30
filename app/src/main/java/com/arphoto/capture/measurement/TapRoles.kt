@@ -3,6 +3,8 @@ package com.arphoto.capture.measurement
 import com.arphoto.capture.data.AssetCategory
 import com.arphoto.capture.data.TapPoint
 import java.util.Locale
+import kotlin.math.acos
+import kotlin.math.hypot
 
 /**
  * Which measurement the current points describe (docs/tap-measurement-plan.md 6).
@@ -34,6 +36,30 @@ object TapRoles {
             2 -> "height"
             else -> null
         }
+    }
+
+    /**
+     * Smallest angle of the triangle three rim taps form, in the horizontal
+     * plane. It is the conditioning of the diameter fit: a circle through three
+     * bunched points is unstable, so this must stay well clear of zero.
+     * Keep in sync with measurement.taps.MIN_RIM_SPREAD_DEG (backend).
+     */
+    fun rimSpreadDeg(a: TapPoint, b: TapPoint, c: TapPoint): Float {
+        fun side(p: TapPoint, q: TapPoint): Float = hypot(p.x - q.x, p.z - q.z)
+        val ab = side(a, b)
+        val bc = side(b, c)
+        val ca = side(c, a)
+        if (minOf(ab, bc, ca) < 1e-4f) return 0f
+
+        fun angle(opposite: Float, one: Float, other: Float): Float {
+            val cosine = (one * one + other * other - opposite * opposite) / (2f * one * other)
+            return Math.toDegrees(acos(cosine.coerceIn(-1f, 1f)).toDouble()).toFloat()
+        }
+        return minOf(
+            angle(bc, ab, ca),
+            angle(ca, ab, bc),
+            angle(ab, bc, ca)
+        )
     }
 
     /** `[[x,y,z],...]` in metres, always with a decimal point (JSON, not locale). */

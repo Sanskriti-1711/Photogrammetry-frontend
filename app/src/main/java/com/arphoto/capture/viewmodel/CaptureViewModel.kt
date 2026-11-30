@@ -354,7 +354,24 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        _taps.value = _taps.value + point
+        // A diameter is fitted through all three rim taps, and that fit is
+        // unstable when they sit on one short arc: a 7 cm glass tapped within a
+        // 30 degree arc fits a 24 cm diameter or worse. Refuse the third tap
+        // here, where the operator can fix it, instead of after the upload.
+        val candidate = _taps.value + point
+        if (candidate.size == 3 && TapRoles.tapModeFor(_selectedCategory.value, 3) == "diameter") {
+            val spread = TapRoles.rimSpreadDeg(candidate[0], candidate[1], candidate[2])
+            if (spread < MIN_RIM_SPREAD_DEG) {
+                Log.d(TAG, "tap rejected: rim taps bunched at ${spread} deg")
+                showTapHint(
+                    TapHint.None,
+                    "Spread the three rim taps about 120 degrees apart - these are bunched"
+                )
+                return
+            }
+        }
+
+        _taps.value = candidate
         clearTapHint()
         if (_taps.value.size >= 2) {
             val summary = pathMonitor.close(_taps.value.first(), point)
@@ -631,6 +648,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         private const val TAG = "TapMeasure"
         // Keep in sync with measurement.taps.MIN_TAP_SEPARATION_M (backend).
         private const val MIN_TAP_SEPARATION_M = 0.05f
+        // Keep in sync with measurement.taps.MIN_RIM_SPREAD_DEG (backend).
+        private const val MIN_RIM_SPREAD_DEG = 40f
         // Beyond this the depth reading is a background surface, not the asset.
         private const val MAX_TAP_DEPTH_M = 5.0f
         private const val QUALITY_INTERVAL_NS = 500_000_000L

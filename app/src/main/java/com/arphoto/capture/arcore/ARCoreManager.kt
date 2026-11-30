@@ -19,6 +19,7 @@ import com.arphoto.capture.data.TapHit
 import java.util.EnumSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 class ARCoreManager(private val context: Context) {
@@ -344,8 +345,9 @@ class ARCoreManager(private val context: Context) {
         imageHeight: Int
     ): TapHit? {
         if (imageWidth <= 0 || imageHeight <= 0) return null
-        val px = ((imageX / imageWidth) * snapshot.width).toInt().coerceIn(0, snapshot.width - 1)
-        val py = ((imageY / imageHeight) * snapshot.height).toInt().coerceIn(0, snapshot.height - 1)
+        val tappedPx = ((imageX / imageWidth) * snapshot.width).toInt().coerceIn(0, snapshot.width - 1)
+        val tappedPy = ((imageY / imageHeight) * snapshot.height).toInt().coerceIn(0, snapshot.height - 1)
+        val (px, py) = snapToDepthEdge(snapshot, tappedPx, tappedPy)
 
         val samples = ArrayList<Float>(9)
         for (dy in -1..1) {
@@ -370,7 +372,92 @@ class ARCoreManager(private val context: Context) {
             "of ${imageWidth}x${imageHeight} -> ${samples.joinToString(",")} m")
         if (samples.size < 5) return null
         samples.sort()
-        return unproject(snapshot, imageX, imageY, samples[samples.size / 2])
+        // The snapped pixel is the point on the asset, so unproject that one:
+        // the marker then sits on the rim instead of a centimetre beside it.
+        val snapImageX = (px + 0.5f) * imageWidth / snapshot.width
+        val snapImageY = (py + 0.5f) * imageHeight / snapshot.height
+        return unproject(snapshot, snapImageX, snapImageY, samples[samples.size / 2])
+    }
+
+    /**
+     * Move a tapped pixel onto the nearest strong depth edge.
+     *
+     * A fingertip covers several depth pixels, so a tap aimed at the rim of a
+     * small object often lands just beside it - on the table, or past the edge
+     * of a pit. The depth map still shows exactly where the asset ends, so the
+     * sample is moved to the near side of that step and the tap snaps to the
+     * asset. A flat surface with no step inside the window is left alone.
+     */
+    private fun snapToDepthEdge(
+        snapshot: DepthSnapshot,
+        tappedPx: Int,
+        tappedPy: Int
+    ): Pair<Int, Int> {
+        fun depthAt(x: Int, y: Int): Float {
+            if (x < 0 || y < 0 || x >= snapshot.width || y >= snapshot.height) return 0f
+            val metres = (snapshot.millimetres[y * snapshot.width + x].toInt() and 0xFFFF) / 1000f
+            return if (metres > 0.1f && metres < 10f) metres else 0f
+        }
+
+        // A step has to stand clear of depth noise, which grows with distance.
+        val centreDepth = depthAt(tappedPx, tappedPy)
+        val minStep = if (centreDepth > 0f) {
+            maxOf(SNAP_MIN_STEP_M, centreDepth * 0.02f)
+        } else {
+            SNAP_MIN_STEP_M
+        }
+
+        var bestScore = 0f
+        var bestStep = 0f
+        var bestX = tappedPx
+        var bestY = tappedPy
+        for (dy in -SNAP_RADIUS_PX..SNAP_RADIUS_PX) {
+            for (dx in -SNAP_RADIUS_PX..SNAP_RADIUS_PX) {
+                val x = tappedPx + dx
+                val y = tappedPy + dy
+                val here = depthAt(x, y)
+                if (here <= 0f) continue
+                var step = abs(here - depthAt(x + 1, y))
+                step = maxOf(step, abs(here - depthAt(x - 1, y)))
+                step = maxOf(step, abs(here - depthAt(x, y + 1)))
+                step = maxOf(step, abs(here - depthAt(x, y - 1)))
+                if (step < minStep) continue
+                // The strongest step wins; between equals, the one nearest the tap.
+                val nearness = 1f - (abs(dx) + abs(dy)).toFloat() / (2f * SNAP_RADIUS_PX)
+                val score = step * nearness
+                if (score > bestScore) {
+                    bestScore = score
+                    bestStep = step
+                    bestX = x
+                    bestY = y
+                }
+            }
+        }
+        if (bestX == tappedPx && bestY == tappedPy) return tappedPx to tappedPy
+
+        // Land on the near side of the step: that is the asset, not the surface
+        // behind it, nor the far wall of a pit.
+        var nearX = bestX
+        var nearY = bestY
+        var nearDepth = depthAt(bestX, bestY)
+        for (neighbour in listOf(
+            bestX + 1 to bestY,
+            bestX - 1 to bestY,
+            bestX to bestY + 1,
+            bestX to bestY - 1
+        )) {
+            val depth = depthAt(neighbour.first, neighbour.second)
+            if (depth > 0f && depth < nearDepth) {
+                nearX = neighbour.first
+                nearY = neighbour.second
+                nearDepth = depth
+            }
+        }
+        Log.d(
+            TAG,
+            "snap: (${tappedPx}, ${tappedPy}) -> (${nearX}, ${nearY}) across a ${bestStep} m step"
+        )
+        return nearX to nearY
     }
 
     private fun unproject(
@@ -576,5 +663,9 @@ class ARCoreManager(private val context: Context) {
 
     companion object {
         private const val TAG = "TapMeasure"
+        // How far a tap may be pulled onto a depth edge, in depth-map pixels.
+        private const val SNAP_RADIUS_PX = 6
+        // The smallest depth jump that counts as the edge of an asset.
+        private const val SNAP_MIN_STEP_M = 0.03f
     }
 }
