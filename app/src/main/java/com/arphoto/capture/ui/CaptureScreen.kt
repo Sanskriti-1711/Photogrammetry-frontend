@@ -1,6 +1,8 @@
 package com.arphoto.capture.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -17,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arphoto.capture.data.AssetCategory
+import com.arphoto.capture.measurement.TapRoles
 import com.arphoto.capture.quality.QualityReport
 import com.arphoto.capture.viewmodel.CaptureUiState
 import com.arphoto.capture.viewmodel.CaptureViewModel
@@ -38,6 +41,7 @@ fun CaptureScreen(
     val uploadState by viewModel.uploadState.collectAsState()
     val previewFrame by viewModel.previewFrame.collectAsState()
     val taps by viewModel.taps.collectAsState()
+    val tapMode by viewModel.tapMode.collectAsState()
     val tapMessage by viewModel.tapMessage.collectAsState()
     val quality by viewModel.quality.collectAsState()
     val pathWarning by viewModel.pathWarning.collectAsState()
@@ -46,6 +50,10 @@ fun CaptureScreen(
     val arCoreAvailable by viewModel.arCoreAvailable.collectAsState()
     val torchOn by viewModel.torchOn.collectAsState()
     val flashAvailable = viewModel.flashAvailable
+
+    // The reserved points of the chosen measurement: A, B, C as named slots.
+    val slots = TapRoles.slotsFor(selectedCategory, tapMode)
+    val filled = minOf(taps.size, slots?.size ?: 0)
 
     LaunchedEffect(Unit) {
         viewModel.initializeARCore()
@@ -147,19 +155,33 @@ fun CaptureScreen(
                 quality = quality
             )
 
+            if (!isCapturing) {
+                Spacer(modifier = Modifier.height(6.dp))
+                MeasurementModes(
+                    modes = TapRoles.modesFor(selectedCategory),
+                    selected = tapMode,
+                    onSelect = { viewModel.selectTapMode(it) }
+                )
+            }
+
             Spacer(modifier = Modifier.weight(1f))
 
-            if (taps.isNotEmpty()) {
+            if (taps.isNotEmpty() && slots != null) {
                 TapActions(
-                    tapCount = taps.size,
+                    label = if (filled >= slots.size) {
+                        "${slots.size}/${slots.size} ${slots.last().name}"
+                    } else {
+                        "$filled/${slots.size} ${slots[filled - 1].name}"
+                    },
                     onUndo = { viewModel.undoLastTap() },
                     onClear = { viewModel.clearTaps() }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            if (isCapturing && taps.isEmpty()) {
-                HintPill("Tap each point to measure")
+            // The next reserved point, in its own words, while the capture runs.
+            if (isCapturing && slots != null && filled < slots.size) {
+                HintPill("${filled + 1} of ${slots.size}: ${slots[filled].instruction}")
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
@@ -256,10 +278,43 @@ private fun CaptureHeader(
     }
 }
 
+/**
+ * Which measurement the reserved points belong to - manhole diameter or depth,
+ * trench length or section. Picking it up front fixes how many points exist and
+ * what each one is, so nothing is guessed from a tap count afterwards.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MeasurementModes(
+    modes: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        modes.forEach { mode ->
+            FilterChip(
+                selected = mode == selected,
+                onClick = { onSelect(mode) },
+                label = {
+                    Text(
+                        text = TapRoles.modeLabel(mode),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                shape = RoundedCornerShape(50)
+            )
+        }
+    }
+}
+
 /** Point count with undo and clear, for the measurement in progress. */
 @Composable
 private fun TapActions(
-    tapCount: Int,
+    label: String,
     onUndo: () -> Unit,
     onClear: () -> Unit
 ) {
@@ -273,7 +328,7 @@ private fun TapActions(
             shape = RoundedCornerShape(50)
         ) {
             Text(
-                text = if (tapCount == 1) "1 point" else "$tapCount points",
+                text = label,
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )

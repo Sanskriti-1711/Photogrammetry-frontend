@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 class CaptureViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -45,6 +46,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     private val _selectedCategory = MutableStateFlow(AssetCategory.TRENCH)
     val selectedCategory: StateFlow<AssetCategory> = _selectedCategory
+
+    /** The measurement the operator picked; it fixes which points are reserved. */
+    private val _tapMode = MutableStateFlow(TapRoles.modesFor(AssetCategory.TRENCH).first())
+    val tapMode: StateFlow<String> = _tapMode
 
     private val _frameCount = MutableStateFlow(0)
     val frameCount: StateFlow<Int> = _frameCount
@@ -115,7 +120,19 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectCategory(category: AssetCategory) {
+        if (category == _selectedCategory.value) return
         _selectedCategory.value = category
+        // The reserved points belong to the category, so the old ones no longer
+        // describe anything: start the new asset with an empty set.
+        _tapMode.value = TapRoles.modesFor(category).first()
+        clearTaps()
+    }
+
+    /** Switch measurement, e.g. manhole diameter to manhole depth. */
+    fun selectTapMode(mode: String) {
+        if (mode == _tapMode.value) return
+        _tapMode.value = mode
+        clearTaps()
     }
 
     fun toggleCapture() {
@@ -301,6 +318,20 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val slots = TapRoles.slotsFor(_selectedCategory.value, _tapMode.value)
+        if (slots == null) {
+            showTapHint(TapHint.None, "Pick a measurement at the top of the screen first")
+            return
+        }
+        if (_taps.value.size >= slots.size) {
+            Log.d(TAG, "tap rejected: all ${slots.size} points of ${_tapMode.value} are placed")
+            showTapHint(
+                TapHint.None,
+                "${slots.size} of ${slots.size} points placed - undo one to redo it"
+            )
+            return
+        }
+
         val norm = TapProjection.displayToImageNorm(
             screenX = screenX,
             screenY = screenY,
@@ -359,29 +390,43 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // 30 degree arc fits a 24 cm diameter or worse. Refuse the third tap
         // here, where the operator can fix it, instead of after the upload.
         val candidate = _taps.value + point
-        if (candidate.size == 3 && TapRoles.tapModeFor(_selectedCategory.value, 3) == "diameter") {
+        if (candidate.size == 3 && _tapMode.value == "diameter") {
             val spread = TapRoles.rimSpreadDeg(candidate[0], candidate[1], candidate[2])
             if (spread < MIN_RIM_SPREAD_DEG) {
                 Log.d(TAG, "tap rejected: rim taps bunched at ${spread} deg")
                 showTapHint(
                     TapHint.None,
-                    "Rim taps are only ${spread.toInt()} degrees apart - spread the three about 120 degrees"
+                    "Rim A, B and C are only ${spread.toInt()} degrees apart - spread them round the rim"
+                )
+                return
+            }
+        }
+        // A shaft floor tapped level with the rim measures nothing: ARCore
+        // cannot see into a hole and hands back the surface beside it instead.
+        if (candidate.size == 2 && _tapMode.value == "depth") {
+            val drop = abs(candidate[0].y - candidate[1].y)
+            if (drop < MIN_INVERT_DROP_M) {
+                Log.d(TAG, "tap rejected: invert only ${drop} m below the rim")
+                showTapHint(
+                    TapHint.None,
+                    "That point is level with the rim - tap down inside the shaft"
                 )
                 return
             }
         }
 
+        val next = slots.getOrNull(candidate.size)
         _taps.value = candidate
         clearTapHint()
-
-        // Two rim taps ready: say where the third has to go while it still
-        // helps, instead of waiting to refuse it after it lands.
-        if (candidate.size == 2 && TapRoles.tapModeFor(_selectedCategory.value, 3) == "diameter") {
-            showTapHint(
-                TapHint.None,
-                "Third tap: about a third of the way round from A and B, so all three spread out"
-            )
-        }
+        // Always say which reserved point is next, in the words of the slot.
+        showTapHint(
+            TapHint.None,
+            if (next != null) {
+                "${candidate.size + 1} of ${slots.size} (${next.name}): ${next.instruction}"
+            } else {
+                "All ${slots.size} points placed - Stop Capture, then Process + Measure"
+            }
+        )
         if (_taps.value.size >= 2) {
             val summary = pathMonitor.close(_taps.value.first(), point)
             _pathSummary.value = summary
@@ -428,13 +473,18 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
             val (rgbFiles, depthFiles, metadata) = getCaptureData()
 
-            // Only send taps that describe a measurement the backend knows how
-            // to interpret; a count that matches nothing is left out entirely.
+            // The measurement was picked explicitly, so only its own reserved
+            // points are sent, and only once every one of them is filled.
             val taps = _taps.value
-            val tapMode = TapRoles.tapModeFor(_selectedCategory.value, taps.size)
-            val tapsJson = if (tapMode != null) TapRoles.toJson(taps) else null
-            if (tapMode == null && taps.isNotEmpty()) {
-                Log.d(TAG, "upload: ${taps.size} taps match no mode for ${_selectedCategory.value}")
+            val slots = TapRoles.slotsFor(_selectedCategory.value, _tapMode.value)
+            val complete = slots != null && taps.size == slots.size
+            val tapMode = if (complete) _tapMode.value else null
+            val tapsJson = if (complete) TapRoles.toJson(taps) else null
+            if (!complete && taps.isNotEmpty()) {
+                Log.d(
+                    TAG,
+                    "upload: ${taps.size} of ${slots?.size} points placed for ${_tapMode.value}"
+                )
             }
 
             val result = uploadManager.uploadCapture(
@@ -659,6 +709,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         private const val MIN_TAP_SEPARATION_M = 0.05f
         // Keep in sync with measurement.taps.MIN_RIM_SPREAD_DEG (backend).
         private const val MIN_RIM_SPREAD_DEG = 40f
+        // Below this the "invert" tap is the ground beside the shaft, not its floor.
+        private const val MIN_INVERT_DROP_M = 0.05f
         // Beyond this the depth reading is a background surface, not the asset.
         private const val MAX_TAP_DEPTH_M = 5.0f
         private const val QUALITY_INTERVAL_NS = 500_000_000L

@@ -34,6 +34,21 @@ class TapRolesTest {
     }
 
     @Test
+    fun eachCategoryReservesItsOwnNamedSlots() {
+        assertEquals(listOf("diameter", "depth"), TapRoles.modesFor(AssetCategory.MANHOLE))
+
+        val diameter = TapRoles.slotsFor(AssetCategory.MANHOLE, "diameter")!!
+        assertEquals(listOf("Rim A", "Rim B", "Rim C"), diameter.map { it.name })
+
+        val depth = TapRoles.slotsFor(AssetCategory.MANHOLE, "depth")!!
+        assertEquals(listOf("Rim", "Invert"), depth.map { it.name })
+
+        // A mode belongs to its category, so a trench cannot take a diameter.
+        assertNull(TapRoles.slotsFor(AssetCategory.TRENCH, "diameter"))
+        assertNull(TapRoles.slotsFor(AssetCategory.MANHOLE, null))
+    }
+
+    @Test
     fun rimSpreadSeparatesEvenTapsFromBunchedOnes() {
         val radius = 0.035f
         fun rim(degrees: Float): TapPoint {
