@@ -5,6 +5,7 @@ import com.arphoto.capture.data.TapPoint
 import com.arphoto.capture.measurement.TapRoles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
 
@@ -30,6 +31,34 @@ class TapRolesTest {
         assertNull(TapRoles.tapModeFor(AssetCategory.TRENCH, 1))
         assertNull(TapRoles.tapModeFor(AssetCategory.TRENCH, 4))
         assertNull(TapRoles.tapModeFor(AssetCategory.MANHOLE, 1))
+    }
+
+    @Test
+    fun rimSpreadSeparatesEvenTapsFromBunchedOnes() {
+        val radius = 0.035f
+        fun rim(degrees: Float): TapPoint {
+            val radians = Math.toRadians(degrees.toDouble())
+            return tap(
+                index = 0,
+                x = radius * kotlin.math.cos(radians).toFloat(),
+                y = 0f,
+                z = radius * kotlin.math.sin(radians).toFloat()
+            )
+        }
+
+        // 120 degrees apart is an equilateral triangle: every angle is 60.
+        assertEquals(60f, TapRoles.rimSpreadDeg(rim(0f), rim(120f), rim(240f)), 0.5f)
+
+        // A 7 cm disc tapped inside one 30 degree arc - the pattern that fitted a
+        // 0.24 m diameter - is refused by the 40 degree guard. An inscribed angle
+        // is half its arc, so a 15 degree step reads as 7.5.
+        val bunched = TapRoles.rimSpreadDeg(rim(0f), rim(15f), rim(30f))
+        assertEquals(7.5f, bunched, 0.5f)
+        assertTrue(bunched < 40f)
+
+        // Taps a third of the way round are 30 degrees at the sharp corners,
+        // still short of the guard, so the operator is told to spread out more.
+        assertTrue(TapRoles.rimSpreadDeg(rim(0f), rim(60f), rim(120f)) < 40f)
     }
 
     @Test

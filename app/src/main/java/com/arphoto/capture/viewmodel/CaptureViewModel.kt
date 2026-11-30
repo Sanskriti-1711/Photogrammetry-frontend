@@ -365,7 +365,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 Log.d(TAG, "tap rejected: rim taps bunched at ${spread} deg")
                 showTapHint(
                     TapHint.None,
-                    "Spread the three rim taps about 120 degrees apart - these are bunched"
+                    "Rim taps are only ${spread.toInt()} degrees apart - spread the three about 120 degrees"
                 )
                 return
             }
@@ -373,6 +373,15 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
         _taps.value = candidate
         clearTapHint()
+
+        // Two rim taps ready: say where the third has to go while it still
+        // helps, instead of waiting to refuse it after it lands.
+        if (candidate.size == 2 && TapRoles.tapModeFor(_selectedCategory.value, 3) == "diameter") {
+            showTapHint(
+                TapHint.None,
+                "Third tap: about a third of the way round from A and B, so all three spread out"
+            )
+        }
         if (_taps.value.size >= 2) {
             val summary = pathMonitor.close(_taps.value.first(), point)
             _pathSummary.value = summary

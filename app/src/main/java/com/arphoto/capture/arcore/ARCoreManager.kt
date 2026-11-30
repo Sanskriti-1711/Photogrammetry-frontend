@@ -183,6 +183,24 @@ class ARCoreManager(private val context: Context) {
             return null
         }
 
+        // The depth of the frame on screen is the surface actually being aimed
+        // at, so it is tried first. ARCore also offers planes, but a plane is a
+        // smooth guess: the table plane under a small object sits behind its rim
+        // (or in front of a hole), which is exactly the wrong surface to measure.
+        // Planes only fill the gaps where the depth map has no value.
+        if (snapshot != null) {
+            val tapped = hitFromSnapshot(snapshot, imageX, imageY, imageWidth, imageHeight)
+            if (tapped != null) {
+                Log.d(
+                    TAG,
+                    "hitTest: preview depth at (${imageX.toInt()}, ${imageY.toInt()}) " +
+                        "-> world=(${tapped.x}, ${tapped.y}, ${tapped.z}) distance=${tapped.distance}"
+                )
+                return tapped
+            }
+            Log.d(TAG, "hitTest: no preview depth at (${imageX.toInt()}, ${imageY.toInt()}), trying ARCore hits")
+        }
+
         val directHits = try {
             frame.hitTest(imageX, imageY)
         } catch (e: Exception) {
@@ -218,19 +236,8 @@ class ARCoreManager(private val context: Context) {
             }
         }
 
-        // The depth captured with the very bitmap on screen. By the time a finger
-        // lifts, the frame that was current when the preview was drawn is gone.
-        if (snapshot != null) {
-            val tapped = hitFromSnapshot(snapshot, imageX, imageY, imageWidth, imageHeight)
-            if (tapped != null) {
-                Log.d(TAG, "hitTest: preview depth at (${imageX.toInt()}, ${imageY.toInt()}) " +
-                    "-> world=(${tapped.x}, ${tapped.y}, ${tapped.z}) distance=${tapped.distance}")
-                return tapped
-            }
-            Log.d(TAG, "hitTest: preview depth has no value at (${imageX.toInt()}, ${imageY.toInt()})")
-        }
-
-        // No plane and no depth point: a plain wall, a trench wall or a surface
+        // No plane, no depth point and no preview depth: a plain wall or a
+        // surface
         // ARCore has not tracked yet. Read the depth map at the tapped pixel and
         // unproject it, which is the point the operator is actually pointing at.
         val depthHit = depthSampleAt(frame, imageX, imageY, imageWidth, imageHeight)
