@@ -288,11 +288,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         // The operator owns the session: it records only between Start Capture
-        // and Stop Capture, so a stray double tap can neither start a recording
+        // and Stop Capture, so a stray tap can neither start a recording
         // nor restart one that was just stopped.
         if (!_isCapturing.value) {
             Log.d(TAG, "tap rejected: capture is not running")
-            showTapHint(TapHint.Capture, "Press Start Capture, then double tap each point")
+            showTapHint(TapHint.Capture, "Press Start Capture, then tap each point")
             return
         }
         if (arCoreManager.trackingState.value != "TRACKING") {

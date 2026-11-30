@@ -90,11 +90,13 @@ fun CaptureScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        // A double tap places one point: a single tap is too easy
-                        // to trigger while walking the asset, and a stray point
-                        // corrupts the measurement.
+                        // One tap places one point. A double tap used to be
+                        // required, but on a hand-held phone the second tap
+                        // usually lands outside the double-tap slop and is
+                        // silently dropped, so the operator could only ever
+                        // place one of the three rim points.
                         detectTapGestures(
-                            onDoubleTap = { offset ->
+                            onTap = { offset ->
                                 viewModel.addTap(offset.x, offset.y, size.width, size.height)
                             }
                         )
@@ -157,7 +159,7 @@ fun CaptureScreen(
             }
 
             if (isCapturing && taps.isEmpty()) {
-                HintPill("Double tap both ends to measure")
+                HintPill("Tap each point to measure")
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
